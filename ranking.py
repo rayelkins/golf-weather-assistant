@@ -221,6 +221,138 @@ def rank_windows(
     return ranked
 
 
+def window_rank_key(window: Mapping[str, Any]) -> tuple[float, float, float, float, float, datetime]:
+    """Return the canonical ranking sort key for a complete round window.
+
+    Priority order (strict, lower is better):
+      1. total_precip_in
+      2. max_precip_prob
+      3. max_gust_mph
+      4. avg_wind_mph
+      5. avg_cloud_cover_pct
+      6. earliest start_time
+    """
+    metrics = window["metrics"]
+    start_dt = datetime.fromisoformat(window["start_time"])
+    return (
+        float(metrics["total_precip_in"]),
+        float(metrics["max_precip_prob"]),
+        float(metrics["max_gust_mph"]),
+        float(metrics["avg_wind_mph"]),
+        float(metrics["avg_cloud_cover_pct"]),
+        start_dt,
+    )
+
+
+def compare_course_rounds(entries: list[Mapping[str, Any]]) -> dict[str, Any]:
+    """Order per-course `rank_rounds` results deterministically.
+
+    Each item in `entries` must contain:
+      - `course`: canonical course name
+      - `location`: location string (optional)
+      - `ranked`: dict returned by `rank_rounds()`
+
+    Qualifying windows always beat unqualified fallbacks. Exact ties on the full
+    `window_rank_key` tuple are reported explicitly with `winner=None` and
+    alphabetically sorted `tied_courses` so input order never changes results.
+    """
+    qualifying: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    fallbacks: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    insufficient: list[dict[str, Any]] = []
+
+    for entry in entries:
+        course_name = str(entry["course"])
+        location = str(entry.get("location", ""))
+        ranked = entry["ranked"]
+        status = ranked["status"]
+
+        if status == "ok" and ranked.get("windows"):
+            best = ranked["windows"][0]
+            key = window_rank_key(best)
+            qualifying.append(
+                (
+                    key,
+                    {
+                        "course": course_name,
+                        "location": location,
+                        "status": "ok",
+                        "qualified": True,
+                        "label": "qualifying_window",
+                        "best_window": best,
+                        "reasons": list(best.get("reasons", [])),
+                    },
+                )
+            )
+        elif status == "fallback" and ranked.get("fallback") and ranked["fallback"].get("window"):
+            fb = ranked["fallback"]
+            best = fb["window"]
+            key = window_rank_key(best)
+            fallbacks.append(
+                (
+                    key,
+                    {
+                        "course": course_name,
+                        "location": location,
+                        "status": "fallback",
+                        "qualified": False,
+                        "label": fb.get("label", "no_qualifying_window"),
+                        "best_window": best,
+                        "reasons": list(best.get("reasons", [])),
+                        "explanation": fb.get("explanation", ""),
+                    },
+                )
+            )
+        else:
+            fb = ranked.get("fallback") or {}
+            insufficient.append(
+                {
+                    "course": course_name,
+                    "location": location,
+                    "reason": fb.get("explanation", "Insufficient data: no complete forecast window."),
+                }
+            )
+
+    qualifying.sort(key=lambda item: (item[0], item[1]["course"].lower()))
+    fallbacks.sort(key=lambda item: (item[0], item[1]["course"].lower()))
+    ranked_courses = [item[1] for item in qualifying] + [item[1] for item in fallbacks]
+
+    if qualifying:
+        best_key = qualifying[0][0]
+        tied = sorted(item[1]["course"] for item in qualifying if item[0] == best_key)
+        if len(tied) > 1:
+            return {
+                "status": "tie",
+                "winner": None,
+                "tied_courses": tied,
+                "ranked_courses": ranked_courses,
+                "insufficient_data": insufficient,
+            }
+        return {
+            "status": "ok",
+            "winner": tied[0],
+            "tied_courses": [],
+            "ranked_courses": ranked_courses,
+            "insufficient_data": insufficient,
+        }
+
+    if fallbacks:
+        return {
+            "status": "fallback",
+            "winner": None,
+            "tied_courses": [],
+            "ranked_courses": ranked_courses,
+            "insufficient_data": insufficient,
+        }
+
+    return {
+        "status": "no_usable_data",
+        "winner": None,
+        "tied_courses": [],
+        "ranked_courses": [],
+        "insufficient_data": insufficient,
+    }
+
+
 def rank_rounds(
     hourly_data: list[Mapping[str, Any]],
     preferences: Mapping[str, Any] | None = None,
@@ -358,8 +490,9 @@ def rank_rounds(
         disq_reasons: list[str] = []
         for dt, amount in zip(precip_dts, precips):
             if amount > max_precip_hr:
+                amount_str = f"{amount:.2f} in" if amount >= 0.005 else "<0.01 in"
                 disq_reasons.append(
-                    f"rain forecast during round ({amount:.2f} in ending {dt.strftime('%H:%M')})"
+                    f"rain forecast during round ({amount_str} ending {dt.strftime('%H:%M')})"
                 )
         if total_precip > max_precip_total and not disq_reasons:
             disq_reasons.append(f"total rain exceeds max ({total_precip:.2f} in > {max_precip_total:.2f} in)")
@@ -372,7 +505,9 @@ def rank_rounds(
         if avg_cloud > max_cloud:
             disq_reasons.append(f"cloud cover exceeds max ({avg_cloud:.0f}% > {max_cloud:.0f}%)")
 
-        rank_key = (total_precip, peak_precip_prob, peak_gust, avg_wind, avg_cloud, start_dt)
+        rank_key = window_rank_key(
+            {"metrics": metrics, "start_time": start_iso}
+        )
 
         if disq_reasons:
             window = {

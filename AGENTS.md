@@ -6,7 +6,7 @@ Guidance for Antigravity and other coding agents working in `golf-weather-assist
 
 - **Offline tests by default**: run `python3 -m unittest discover -s tests -v` without live network calls.
 - **Ask first**: ask before installing dependencies or making network calls (including live Open-Meteo requests or Ollama pulls).
-- **Minimal runtime agent tools**: never add a generic browser, shell, or URL-fetch tool to `agent.py`. The runtime agent must expose only `get_golf_weather(course, date)`.
+- **Minimal runtime agent tools**: never add a generic browser, shell, or URL-fetch tool to `agent.py`. The runtime agent must expose only `get_golf_weather(course, date)` and `compare_golf_weather(courses, date)`.
 - **Boundary clarity**: Antigravity's review-oriented permissions and sandbox govern the coding agent during development—they do **not** enforce the outbound network policy of the Python app when run separately. If strict "nothing else on the internet" guarantees are required even if a dependency misbehaves, enforce egress rules externally (e.g., firewall, container network policy, or proxy allowlist).
 
 ## Ponytail: smallest correct change
@@ -31,7 +31,7 @@ Guidance for Antigravity and other coding agents working in `golf-weather-assist
 - `courses.json` — Course catalog mapping names and `aliases` to verified coordinates (`id`, `name`, `aliases`, `location`, `latitude`, `longitude`, `timezone`, `verified`).
 - `weather.py` — Weather data loader owning the hard-coded HTTPS Open-Meteo endpoint, redirect rejection, response validation, and error handling.
 - `ranking.py` — Pure scoring and ranking logic for golf playability across hourly forecast windows.
-- `agent.py` — Thin Strands + Ollama layer explicitly configured for local Ollama and exposing only `get_golf_weather(course, date)` (never a URL).
+- `agent.py` — Thin Strands + Ollama layer explicitly configured for local Ollama and exposing only `get_golf_weather(course, date)` and `compare_golf_weather(courses, date)` (never a URL).
 - `tests/fixtures/forecast_sample.json` — Sample forecast fixture matching the schema returned by `weather.py`.
 - `tests/test_ranking.py` — Offline unit tests for `ranking.py`, `weather.py`, and the `agent.py` tool.
 

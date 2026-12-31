@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from agent import (
     _build_system_prompt,
     _validate_local_ollama_host,
+    compare_golf_weather,
     get_golf_weather,
     resolve_target_date,
 )
@@ -437,6 +438,183 @@ class RankingTests(unittest.TestCase):
         starts = [w["start_time"] for w in result["windows"]]
         self.assertIn("2026-12-30T11:00:00-08:00", starts)
         self.assertNotIn("2026-12-30T07:00:00-08:00", starts)
+
+    def test_trace_rain_formats_without_zero_inches(self) -> None:
+        trace_day = [
+            {
+                "time": f"2026-12-30T{h:02d}:00:00-08:00",
+                "wind_mph": 5.0,
+                "wind_gust_mph": 8.0,
+                "cloud_cover_pct": 20.0,
+                "precip_prob": 10.0,
+                "precip_in": 0.004 if h == 9 else 0.0,
+            }
+            for h in range(7, 13)
+        ]
+        result = rank_rounds(trace_day)
+        disq = next(
+            w for w in result["disqualified"] if w["start_time"] == "2026-12-30T07:00:00-08:00"
+        )
+        self.assertIn("rain forecast during round (<0.01 in ending 09:00)", disq["reasons"])
+
+
+class ComparisonTests(unittest.TestCase):
+    @staticmethod
+    def _make_day(
+        date_str: str = "2027-01-02",
+        *,
+        wind: float = 6.0,
+        gust: float = 10.0,
+        cloud: float = 10.0,
+        precip_prob: float = 0.0,
+        precip_in: float = 0.0,
+        hours: range = range(7, 13),
+    ) -> list[dict[str, object]]:
+        return [
+            {
+                "time": f"{date_str}T{h:02d}:00:00-08:00",
+                "temperature_f": 68.0,
+                "wind_mph": wind,
+                "wind_gust_mph": gust,
+                "cloud_cover_pct": cloud,
+                "precip_prob": precip_prob,
+                "precip_in": precip_in,
+            }
+            for h in hours
+        ]
+
+    def test_qualifying_course_beats_fallback_course(self) -> None:
+        qualifying = self._make_day(wind=5.0, gust=9.0, cloud=15.0, precip_prob=0.0, precip_in=0.0)
+        fallback = self._make_day(wind=18.0, gust=30.0, cloud=60.0, precip_prob=40.0, precip_in=0.05)
+
+        def fake_fetch(course: dict[str, object], **_: object) -> list[dict[str, object]]:
+            return fallback if course["id"] == "torrey-pines-south" else qualifying
+
+        with patch("agent.fetch_forecast", side_effect=fake_fetch):
+            result = compare_golf_weather(
+                ["Torrey Pines South", "Willowbrook"], "2027-01-02"
+            )
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["winner"], "Willowbrook Golf Course")
+        self.assertEqual(result["ranked_courses"][0]["course"], "Willowbrook Golf Course")
+        self.assertTrue(result["ranked_courses"][0]["qualified"])
+        self.assertEqual(result["ranked_courses"][1]["course"], "Torrey Pines South Course")
+        self.assertFalse(result["ranked_courses"][1]["qualified"])
+        self.assertEqual(result["ranked_courses"][1]["label"], "no_qualifying_window")
+
+    def test_two_qualifying_courses_ordered_independently_of_input_order(self) -> None:
+        calmer = self._make_day(wind=6.0, gust=10.0, cloud=30.0)
+        gustier = self._make_day(wind=6.0, gust=18.0, cloud=5.0)
+
+        def fake_fetch(course: dict[str, object], **_: object) -> list[dict[str, object]]:
+            return calmer if course["id"] == "balboa-park-golf-course" else gustier
+
+        with patch("agent.fetch_forecast", side_effect=fake_fetch):
+            forward = compare_golf_weather(
+                ["Torrey Pines South", "Balboa Park"], "2027-01-02"
+            )
+            reversed_order = compare_golf_weather(
+                ["Balboa Park", "Torrey Pines South"], "2027-01-02"
+            )
+
+        for result in (forward, reversed_order):
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["winner"], "Balboa Park Golf Course")
+            self.assertEqual(
+                [c["course"] for c in result["ranked_courses"]],
+                ["Balboa Park Golf Course", "Torrey Pines South Course"],
+            )
+
+    def test_exact_tie_reported_explicitly(self) -> None:
+        identical = self._make_day(wind=6.0, gust=10.0, cloud=20.0)
+        with patch("agent.fetch_forecast", return_value=identical):
+            result = compare_golf_weather(
+                ["Willowbrook", "Balboa Park"], "2027-01-02"
+            )
+        self.assertEqual(result["status"], "tie")
+        self.assertIsNone(result["winner"])
+        self.assertEqual(
+            result["tied_courses"],
+            ["Balboa Park Golf Course", "Willowbrook Golf Course"],
+        )
+        self.assertIn("Exact tie", result["summary"])
+
+    def test_all_fallback_windows_say_none_qualify(self) -> None:
+        windy = self._make_day(wind=19.0, gust=30.0, cloud=50.0, precip_prob=30.0)
+        rainy = self._make_day(wind=10.0, gust=15.0, cloud=90.0, precip_prob=80.0, precip_in=0.2)
+
+        def fake_fetch(course: dict[str, object], **_: object) -> list[dict[str, object]]:
+            return rainy if course["id"] == "willowbrook-golf-course" else windy
+
+        with patch("agent.fetch_forecast", side_effect=fake_fetch):
+            result = compare_golf_weather(
+                ["Torrey Pines South", "Willowbrook"], "2027-01-02"
+            )
+
+        self.assertEqual(result["status"], "fallback")
+        self.assertIsNone(result["winner"])
+        self.assertIn("No 4-hour window qualified", result["summary"])
+        self.assertTrue(all(not c["qualified"] for c in result["ranked_courses"]))
+        self.assertTrue(all(c["label"] == "no_qualifying_window" for c in result["ranked_courses"]))
+
+    def test_forecast_failure_does_not_hide_others_and_no_usable_data_has_no_winner(self) -> None:
+        good = self._make_day(wind=5.0, gust=9.0, cloud=10.0)
+
+        def partial_fail(course: dict[str, object], **_: object) -> list[dict[str, object]]:
+            if course["id"] == "willowbrook-golf-course":
+                raise WeatherError("Open-Meteo HTTP 503")
+            return good
+
+        with patch("agent.fetch_forecast", side_effect=partial_fail):
+            partial = compare_golf_weather(
+                ["Torrey Pines South", "Willowbrook", "Balboa Park"], "2027-01-02"
+            )
+
+        self.assertEqual(partial["status"], "tie")
+        self.assertEqual(len(partial["ranked_courses"]), 2)
+        self.assertEqual(len(partial["forecast_failures"]), 1)
+        self.assertEqual(partial["forecast_failures"][0]["course"], "Willowbrook Golf Course")
+
+        with patch("agent.fetch_forecast", side_effect=WeatherError("offline")):
+            all_failed = compare_golf_weather(
+                ["Torrey Pines South", "Willowbrook"], "2027-01-02"
+            )
+
+        self.assertEqual(all_failed["status"], "no_usable_data")
+        self.assertIsNone(all_failed["winner"])
+        self.assertEqual(all_failed["ranked_courses"], [])
+        self.assertEqual(len(all_failed["forecast_failures"]), 2)
+
+    def test_aliases_deduplicate_share_resolved_date_and_cap_at_three(self) -> None:
+        fixed_now = datetime(2026, 12, 29, 17, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+        good = self._make_day(date_str="2027-01-02", wind=5.0, gust=9.0, cloud=10.0)
+
+        with patch("agent.resolve_target_date", side_effect=lambda d: resolve_target_date(d, now=fixed_now)) as mock_resolve, patch(
+            "agent.fetch_forecast", return_value=good
+        ) as mock_fetch:
+            result = compare_golf_weather(
+                ["torrey south", "tps", "Willowbrook", "Balboa Park"], "this Saturday"
+            )
+
+        mock_resolve.assert_called_once_with("this Saturday")
+        self.assertEqual(mock_fetch.call_count, 3)
+        for call in mock_fetch.call_args_list:
+            self.assertEqual(call.kwargs["start_date"], "2027-01-02")
+            self.assertEqual(call.kwargs["end_date"], "2027-01-02")
+        self.assertEqual(len(result["duplicates_removed"]), 1)
+        self.assertEqual(result["duplicates_removed"][0]["query"], "tps")
+        self.assertEqual(result["date"], "2027-01-02")
+
+        # Four unique courses must be rejected before any fetch call.
+        with patch("agent.fetch_forecast") as mock_fetch_four:
+            over_limit = compare_golf_weather(
+                ["Torrey Pines South", "Willowbrook", "Balboa Park", "Pebble Beach"],
+                "2027-01-02",
+            )
+        mock_fetch_four.assert_not_called()
+        self.assertEqual(over_limit["status"], "too_many_courses")
+        self.assertIn("at most 3", over_limit["error"])
 
 
 if __name__ == "__main__":

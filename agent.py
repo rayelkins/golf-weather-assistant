@@ -1,6 +1,9 @@
 """Thin Strands + Ollama agent layer for golf-weather-assistant.
 
-Exposes a single tool: `get_golf_weather(course, date)`.
+Exposes two read-only tools:
+- `get_golf_weather(course, date)` for a single course.
+- `compare_golf_weather(courses, date)` for comparing up to three unique courses on one date.
+
 It resolves courses via `courses.json`, fetches hourly data through `weather.py`,
 and ranks playable windows using pure-Python `ranking.py`.
 """
@@ -17,7 +20,7 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from ranking import rank_rounds
+from ranking import compare_course_rounds, rank_rounds
 from weather import WeatherError, fetch_forecast, load_courses, resolve_course
 
 try:
@@ -45,13 +48,21 @@ _WEEKDAYS = {
     "saturday": 5,
     "sunday": 6,
 }
+MAX_COMPARISON_COURSES = 3
 SYSTEM_PROMPT = (
     "You are a concise golf weather assistant. "
-    "Always call get_golf_weather with a course name/alias and a date (YYYY-MM-DD, 'today', 'tomorrow', "
-    "or a weekday phrase like 'this Saturday') before answering. "
-    "If the tool returns an error asking for an explicit date, ask the user for a YYYY-MM-DD date. "
+    "For one course, call get_golf_weather(course, date) with the course name/alias and the date phrase unchanged "
+    "(YYYY-MM-DD, 'today', 'tomorrow', or 'this Saturday'). "
+    "For comparing multiple courses on the same date, make one call to compare_golf_weather(courses, date) "
+    "passing the date phrase unchanged; do not call get_golf_weather repeatedly to compare courses. "
+    "If a tool returns an error asking for an explicit date or asking to narrow the list to at most 3 courses, "
+    "relay that request clearly. "
     "Never invent weather values, dates, or aliases, and never imply a tee time is available to book. "
-    "If status is 'fallback', state that no 4-hour window qualified and label the suggested window as an unqualified fallback."
+    "Follow the Python ordering verbatim, limit any recommendation to the courses successfully checked, "
+    "include each course's best window start–end time and key weather reasons, "
+    "and keep unresolved courses, forecast failures, and insufficient data separate rather than ranking them as bad weather. "
+    "If status is 'fallback', state explicitly that no 4-hour window qualified and label each suggested window as an unqualified fallback. "
+    "If status is 'tie', report the tied courses explicitly instead of picking one."
 )
 _DEBUG = False
 
@@ -154,6 +165,131 @@ def get_golf_weather(course: str, date: str) -> dict[str, Any]:
     return result
 
 
+def _build_comparison_summary(comparison: dict[str, Any]) -> str:
+    """Build a concise, deterministic summary scoped to successfully checked courses."""
+    checked = len(comparison["ranked_courses"])
+    status = comparison["status"]
+    if status == "ok":
+        return (
+            f"Best weather among {checked} successfully checked course(s): "
+            f"{comparison['winner']}."
+        )
+    if status == "tie":
+        tied = ", ".join(comparison["tied_courses"])
+        return (
+            f"Exact tie among the top qualifying courses checked ({checked} total): "
+            f"{tied}."
+        )
+    if status == "fallback":
+        return (
+            f"No 4-hour window qualified at any of the {checked} successfully checked course(s). "
+            "Any shown windows are unqualified fallbacks."
+        )
+    return "No checked course had usable forecast data; no winner can be selected."
+
+
+@tool
+def compare_golf_weather(courses: list[str], date: str) -> dict[str, Any]:
+    """Compare up to three unique golf courses on the same date.
+
+    Args:
+        courses: List of course names, IDs, or aliases from courses.json (not URLs).
+        date: Target date phrase passed through unchanged (YYYY-MM-DD, 'today', 'tomorrow', or 'this <weekday>').
+    """
+    if not isinstance(courses, list) or not courses:
+        return {"error": "Provide a non-empty list of course names or aliases to compare."}
+
+    try:
+        target_date = resolve_target_date(date)
+        catalog = load_courses(DEFAULT_COURSES_PATH)
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+    unique_courses: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    duplicates_removed: list[dict[str, str]] = []
+    unresolved: list[dict[str, str]] = []
+
+    for raw_course in courses:
+        if not isinstance(raw_course, str) or not raw_course.strip():
+            unresolved.append({"query": str(raw_course), "reason": "Empty course name."})
+            continue
+        if "://" in raw_course:
+            unresolved.append({"query": raw_course, "reason": "Pass a course name or alias, not a URL."})
+            continue
+        try:
+            resolved = resolve_course(raw_course, catalog)
+        except KeyError as exc:
+            unresolved.append({"query": raw_course, "reason": str(exc)})
+            continue
+        course_id = resolved["id"]
+        if course_id in seen_ids:
+            duplicates_removed.append({"query": raw_course, "canonical_course": resolved["name"]})
+            continue
+        seen_ids.add(course_id)
+        unique_courses.append(resolved)
+
+    if len(unique_courses) > MAX_COMPARISON_COURSES:
+        names = [c["name"] for c in unique_courses]
+        result: dict[str, Any] = {
+            "status": "too_many_courses",
+            "date": target_date,
+            "error": (
+                f"Found {len(unique_courses)} unique courses ({', '.join(names)}). "
+                f"Please narrow the list to at most {MAX_COMPARISON_COURSES} courses."
+            ),
+            "requested_courses": names,
+            "unresolved": unresolved,
+            "duplicates_removed": duplicates_removed,
+        }
+        if _DEBUG:
+            print(f"[DEBUG tool input] courses={courses!r} date={date!r}", file=sys.stderr)
+            print(f"[DEBUG tool output] {result}", file=sys.stderr)
+        return result
+
+    course_entries: list[dict[str, Any]] = []
+    forecast_failures: list[dict[str, str]] = []
+    empty_day_insufficient: list[dict[str, str]] = []
+
+    for resolved in unique_courses:
+        try:
+            hourly = fetch_forecast(resolved, start_date=target_date, end_date=target_date)
+        except WeatherError as exc:
+            forecast_failures.append({"course": resolved["name"], "error": str(exc)})
+            continue
+        day_hours = [hour for hour in hourly if hour["time"].startswith(target_date)]
+        if not day_hours:
+            empty_day_insufficient.append(
+                {
+                    "course": resolved["name"],
+                    "location": resolved.get("location", ""),
+                    "reason": f"No forecast hours available for {target_date}.",
+                }
+            )
+            continue
+        ranked = rank_rounds(day_hours)
+        course_entries.append(
+            {
+                "course": resolved["name"],
+                "location": resolved.get("location", ""),
+                "ranked": ranked,
+            }
+        )
+
+    comparison = compare_course_rounds(course_entries)
+    comparison["date"] = target_date
+    comparison["insufficient_data"] = empty_day_insufficient + comparison["insufficient_data"]
+    comparison["unresolved"] = unresolved
+    comparison["forecast_failures"] = forecast_failures
+    comparison["duplicates_removed"] = duplicates_removed
+    comparison["summary"] = _build_comparison_summary(comparison)
+
+    if _DEBUG:
+        print(f"[DEBUG tool input] courses={courses!r} date={date!r}", file=sys.stderr)
+        print(f"[DEBUG tool output] {comparison}", file=sys.stderr)
+    return comparison
+
+
 def _validate_local_ollama_host(host: str) -> str:
     parsed = urlparse(host)
     if parsed.scheme not in {"http", "https"} or parsed.hostname not in LOCAL_OLLAMA_HOSTS:
@@ -189,7 +325,7 @@ def build_agent(
     system_prompt = _build_system_prompt()
     return Agent(
         model=model,
-        tools=[get_golf_weather],
+        tools=[get_golf_weather, compare_golf_weather],
         system_prompt=system_prompt,
         callback_handler=None,
     )
@@ -200,7 +336,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("prompt", nargs="?", help="Question for the golf weather agent.")
     parser.add_argument("--model", help=f"Ollama model ID (default: {DEFAULT_OLLAMA_MODEL}).")
     parser.add_argument("--host", help=f"Ollama host URL (default: {DEFAULT_OLLAMA_HOST}).")
-    parser.add_argument("--debug", action="store_true", help="Print get_golf_weather input/output to stderr.")
+    parser.add_argument("--debug", action="store_true", help="Print tool input/output to stderr.")
     args = parser.parse_args(argv)
 
     global _DEBUG
