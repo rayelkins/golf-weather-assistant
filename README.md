@@ -129,6 +129,24 @@ Override the model or host with `--model` / `--host` (or `OLLAMA_MODEL` / `OLLAM
 
 Customize the course catalog by editing `courses.json` (currently 73 courses: 70 in San Diego County, plus Pebble Beach Golf Links in Pebble Beach, CA; TPC Scottsdale (Stadium) in Scottsdale, AZ; and Bandon Dunes in Bandon, OR — 72 verified, 1 unverified: `salt-creek-golf-club`).
 
+## Saved Round Recheck (CLI-Only)
+
+Save one qualifying round locally to `saved_round.json` (ignored by Git, no Ollama required):
+
+```bash
+python agent.py --save-round --course "Torrey Pines South" --date 2026-12-30
+```
+
+Optional flags: `--holes 9|18` (default `18`), `--finish-by "4 p.m."`, and `--start-time 10:00` (exact hour in `HH:MM`). Only a qualifying window is written; failed saves leave any existing `saved_round.json` unchanged.
+
+Later, manually recheck that exact saved window against fresh Open-Meteo data and the saved preferences (no Ollama, no re-ranking, no alternative window substituted):
+
+```bash
+python agent.py --recheck
+```
+
+Exit codes: `0` for completed checks (**still qualifies** or **no longer qualifies**); `1` for missing/invalid `saved_round.json` or unavailable/incomplete forecasts. Missing or `null` API values for precipitation amount, precipitation probability, wind speed, gusts, or cloud cover are never treated as qualifying weather.
+
 ## Local Web UI
 
 Start a local, form-first scorecard UI bound to `127.0.0.1:8000` (non-loopback bind hosts are rejected).

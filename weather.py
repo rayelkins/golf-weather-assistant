@@ -207,11 +207,11 @@ def normalize_open_meteo_hourly(payload: dict[str, Any]) -> list[dict[str, Any]]
             {
                 "time": timestamp,
                 "temperature_f": _coerce_float(temps[idx], "temperature_2m", idx),
-                "wind_mph": _coerce_float(winds[idx], "wind_speed_10m", idx),
+                "wind_mph": _coerce_optional_float(winds[idx], "wind_speed_10m", idx),
                 "wind_gust_mph": _coerce_optional_float(gusts[idx], "wind_gusts_10m", idx) if gusts is not None else None,
                 "cloud_cover_pct": _coerce_optional_float(clouds[idx], "cloud_cover", idx) if clouds is not None else None,
-                "precip_prob": _coerce_float(precip_probs[idx], "precipitation_probability", idx),
-                "precip_in": _coerce_float(precips[idx], "precipitation", idx),
+                "precip_prob": _coerce_optional_float(precip_probs[idx], "precipitation_probability", idx),
+                "precip_in": _coerce_optional_float(precips[idx], "precipitation", idx),
             }
         )
     return records

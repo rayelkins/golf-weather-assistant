@@ -1393,5 +1393,380 @@ class BookingLinkTests(unittest.TestCase):
         self.assertNotIn(expected_18, links_9)
 
 
+class SavedRoundRecheckTests(unittest.TestCase):
+    @staticmethod
+    def _make_day(
+        date: str = "2027-01-02",
+        *,
+        overrides: dict[int, dict[str, float | None]] | None = None,
+    ) -> list[dict[str, object]]:
+        hours: list[dict[str, object]] = []
+        overrides = overrides or {}
+        for h in range(7, 19):
+            entry: dict[str, object] = {
+                "time": f"{date}T{h:02d}:00",
+                "temperature_f": 68.0,
+                "wind_mph": 6.0,
+                "wind_gust_mph": 10.0,
+                "cloud_cover_pct": 15.0,
+                "precip_prob": 5.0,
+                "precip_in": 0.0,
+            }
+            if h in overrides:
+                entry.update(overrides[h])
+            hours.append(entry)
+        return hours
+
+    @staticmethod
+    def _make_api_payload(
+        date: str = "2027-01-02",
+        *,
+        hours: range = range(7, 19),
+        null_overrides: dict[int, dict[str, object]] | None = None,
+    ) -> dict[str, object]:
+        times = [f"{date}T{h:02d}:00" for h in hours]
+        null_overrides = null_overrides or {}
+        payload: dict[str, object] = {
+            "timezone": DEFAULT_TIMEZONE,
+            "hourly_units": {
+                "temperature_2m": "°F",
+                "wind_speed_10m": "mph",
+                "wind_gusts_10m": "mph",
+                "cloud_cover": "%",
+                "precipitation_probability": "%",
+                "precipitation": "inch",
+            },
+            "hourly": {
+                "time": times,
+                "temperature_2m": [null_overrides.get(h, {}).get("temperature_2m", 68.0) for h in hours],
+                "wind_speed_10m": [null_overrides.get(h, {}).get("wind_speed_10m", 6.0) for h in hours],
+                "wind_gusts_10m": [null_overrides.get(h, {}).get("wind_gusts_10m", 10.0) for h in hours],
+                "cloud_cover": [null_overrides.get(h, {}).get("cloud_cover", 15.0) for h in hours],
+                "precipitation_probability": [
+                    null_overrides.get(h, {}).get("precipitation_probability", 5.0) for h in hours
+                ],
+                "precipitation": [null_overrides.get(h, {}).get("precipitation", 0.0) for h in hours],
+            },
+        }
+        return payload
+
+    def test_api_nulls_for_precip_and_wind_preserved_and_cannot_qualify(self) -> None:
+        payload = self._make_api_payload(
+            null_overrides={
+                10: {"wind_speed_10m": None, "precipitation_probability": None},
+                14: {"precipitation": None},
+                11: {"temperature_2m": None},
+            }
+        )
+        normalized = normalize_open_meteo_hourly(payload)
+        by_hour = {entry["time"]: entry for entry in normalized}
+
+        # Null wind/precip fields must stay None rather than coercing to 0.0.
+        self.assertIsNone(by_hour["2027-01-02T10:00"]["wind_mph"])
+        self.assertIsNone(by_hour["2027-01-02T10:00"]["precip_prob"])
+        self.assertIsNone(by_hour["2027-01-02T14:00"]["precip_in"])
+        # Unrelated temperature_2m handling stays unchanged.
+        self.assertEqual(by_hour["2027-01-02T11:00"]["temperature_f"], 0.0)
+
+        # Shared evaluator must mark 10:00-14:00 incomplete and unqualified.
+        evaluated = agent_mod.evaluate_round_window(normalized, "2027-01-02T10:00:00-08:00")
+        self.assertFalse(evaluated["complete"])
+        self.assertFalse(evaluated["qualified"])
+        self.assertIsNone(evaluated["metrics"])
+        joined = " ".join(evaluated["reasons"])
+        self.assertIn("missing wind_mph at 2027-01-02T10:00", joined)
+        self.assertIn("missing precip_prob at 2027-01-02T10:00", joined)
+        self.assertIn("missing precip_in at 2027-01-02T14:00", joined)
+
+        # Ranking must also keep that window disqualified.
+        ranked = rank_rounds(normalized)
+        for win in ranked["windows"]:
+            self.assertNotEqual(win["start_time"], "2027-01-02T10:00:00-08:00")
+
+    def test_recheck_still_qualifies_and_honors_saved_preferences(self) -> None:
+        courses = load_courses(COURSES_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "saved_round.json"
+            saved = agent_mod.save_round(
+                "torrey-pines-south",
+                "2027-01-02",
+                holes=9,
+                finish_by="16:00",
+                start_time="10:00",
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: self._make_day(),
+            )
+            self.assertEqual(saved["status"], "saved")
+            self.assertTrue(save_path.exists())
+
+            # Lower max_wind_mph in saved preferences to prove recheck uses saved prefs.
+            data = json.loads(save_path.read_text(encoding="utf-8"))
+            data["preferences"]["max_wind_mph"] = 8.0
+            save_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+            ok_res = agent_mod.recheck_saved_round(
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: self._make_day(overrides={10: {"wind_mph": 7.0}, 11: {"wind_mph": 7.0}}),
+            )
+            self.assertEqual(ok_res["status"], "still_qualifies")
+            self.assertEqual(ok_res["exit_code"], 0)
+            self.assertIn("Still qualifies", agent_mod.format_recheck_result(ok_res))
+
+            # Wind avg 9.0 passes default 15 mph but must fail saved 8.0 mph.
+            fail_res = agent_mod.recheck_saved_round(
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: self._make_day(overrides={10: {"wind_mph": 9.0}, 11: {"wind_mph": 9.0}}),
+            )
+            self.assertEqual(fail_res["status"], "no_longer_qualifies")
+            self.assertEqual(fail_res["exit_code"], 0)
+
+    def test_recheck_no_longer_qualifies_trailing_precip_and_never_substitutes(self) -> None:
+        courses = load_courses(COURSES_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "saved_round.json"
+            saved = agent_mod.save_round(
+                "torrey-pines-south",
+                "2027-01-02",
+                holes=9,
+                start_time="10:00",
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: self._make_day(),
+            )
+            self.assertEqual(saved["status"], "saved")
+
+            # Rain occurs in trailing precipitation hour 12:00 (covers 11:00-12:00);
+            # 13:00-15:00 is completely dry and would qualify if re-ranked.
+            fresh_day = self._make_day(overrides={12: {"precip_in": 0.05}})
+            res = agent_mod.recheck_saved_round(
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: fresh_day,
+            )
+            self.assertEqual(res["status"], "no_longer_qualifies")
+            self.assertEqual(res["exit_code"], 0)
+            self.assertEqual(res["start_time"], "2027-01-02T10:00:00-08:00")
+            self.assertEqual(res["end_time"], "2027-01-02T12:00:00-08:00")
+            self.assertTrue(any("ending 12:00" in r for r in res["reasons"]))
+
+            rendered = agent_mod.format_recheck_result(res)
+            self.assertIn("No longer qualifies", rendered)
+            self.assertIn("10:00", rendered)
+            self.assertIn("12:00", rendered)
+            self.assertIn("No alternative window was ranked or substituted.", rendered)
+            self.assertNotIn("1:00", rendered)
+            self.assertNotIn("3:00", rendered)
+
+    def test_no_saved_round_and_inconsistent_save_skip_fetch(self) -> None:
+        courses = load_courses(COURSES_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "saved_round.json"
+            mock_fetch = MagicMock()
+
+            missing = agent_mod.recheck_saved_round(
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=mock_fetch,
+            )
+            self.assertEqual(missing["status"], "no_saved_round")
+            self.assertEqual(missing["exit_code"], 1)
+            mock_fetch.assert_not_called()
+
+            # Create a valid save then mutate redundant fields one by one.
+            agent_mod.save_round(
+                "torrey-pines-south",
+                "2027-01-02",
+                holes=9,
+                finish_by="16:00",
+                start_time="10:00",
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: self._make_day(),
+            )
+            valid_data = json.loads(save_path.read_text(encoding="utf-8"))
+
+            mutations = [
+                lambda d: d.update({"course_name": "Wrong Course Name"}),
+                lambda d: d.update({"course_id": "does-not-exist"}),
+                lambda d: d.update({"end_time": "2027-01-02T14:00:00-08:00"}),
+                lambda d: d["preferences"].update({"round_hours": 4}),
+                lambda d: d["preferences"].update({"finish_by_minutes": 900}),
+                lambda d: d.update({"finish_by": None}),
+            ]
+            for mutate in mutations:
+                bad = json.loads(json.dumps(valid_data))
+                mutate(bad)
+                save_path.write_text(json.dumps(bad), encoding="utf-8")
+                res = agent_mod.recheck_saved_round(
+                    saved_round_path=save_path,
+                    catalog=courses,
+                    fetch_fn=mock_fetch,
+                )
+                self.assertEqual(res["status"], "no_saved_round")
+                self.assertEqual(res["exit_code"], 1)
+
+            mock_fetch.assert_not_called()
+
+    def test_forecast_unavailable_and_incomplete_return_exit_1(self) -> None:
+        courses = load_courses(COURSES_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "saved_round.json"
+            agent_mod.save_round(
+                "torrey-pines-south",
+                "2027-01-02",
+                holes=9,
+                start_time="10:00",
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: self._make_day(),
+            )
+
+            def fail_fetch(*args: object, **kwargs: object) -> list[dict[str, object]]:
+                raise WeatherError("Open-Meteo HTTP 503")
+
+            unavail = agent_mod.recheck_saved_round(
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=fail_fetch,
+            )
+            self.assertEqual(unavail["status"], "forecast_unavailable")
+            self.assertEqual(unavail["exit_code"], 1)
+            self.assertIn("Forecast unavailable", agent_mod.format_recheck_result(unavail))
+
+            empty = agent_mod.recheck_saved_round(
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: [],
+            )
+            self.assertEqual(empty["status"], "forecast_incomplete")
+            self.assertEqual(empty["exit_code"], 1)
+
+            # Missing trailing precipitation hour 12:00.
+            no_trailing = [h for h in self._make_day() if h["time"] != "2027-01-02T12:00"]
+            incomplete = agent_mod.recheck_saved_round(
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: no_trailing,
+            )
+            self.assertEqual(incomplete["status"], "forecast_incomplete")
+            self.assertEqual(incomplete["exit_code"], 1)
+            self.assertIn("missing precipitation hour 2027-01-02T12:00", " ".join(incomplete["reasons"]))
+
+    def test_cli_flags_bypass_ollama_and_failed_save_preserves_existing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "saved_round.json"
+            stdout = StringIO()
+            stderr = StringIO()
+
+            with (
+                patch.object(agent_mod, "DEFAULT_SAVED_ROUND_PATH", save_path),
+                patch.object(agent_mod, "build_agent", side_effect=AssertionError("Ollama must not be called")),
+                patch("agent.fetch_forecast", return_value=self._make_day()),
+                redirect_stdout(stdout),
+                patch("sys.stderr", stderr),
+            ):
+                code = agent_main(
+                    [
+                        "--save-round",
+                        "--course",
+                        "torrey-pines-south",
+                        "--date",
+                        "2027-01-02",
+                        "--holes",
+                        "9",
+                        "--start-time",
+                        "10:00",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("Saved qualifying round", stdout.getvalue())
+            original_bytes = save_path.read_bytes()
+
+            # Failed save (rain everywhere -> no qualifying window) must preserve existing file.
+            stormy_day = self._make_day(overrides={h: {"precip_in": 0.25} for h in range(7, 19)})
+            stderr_fail = StringIO()
+            with (
+                patch.object(agent_mod, "DEFAULT_SAVED_ROUND_PATH", save_path),
+                patch.object(agent_mod, "build_agent", side_effect=AssertionError("Ollama must not be called")),
+                patch("agent.fetch_forecast", return_value=stormy_day),
+                patch("sys.stderr", stderr_fail),
+            ):
+                fail_code = agent_main(
+                    [
+                        "--save-round",
+                        "--course",
+                        "torrey-pines-south",
+                        "--date",
+                        "2027-01-02",
+                    ]
+                )
+            self.assertEqual(fail_code, 1)
+            self.assertEqual(save_path.read_bytes(), original_bytes)
+
+            # --recheck must also bypass Ollama and return exit 0.
+            recheck_out = StringIO()
+            with (
+                patch.object(agent_mod, "DEFAULT_SAVED_ROUND_PATH", save_path),
+                patch.object(agent_mod, "build_agent", side_effect=AssertionError("Ollama must not be called")),
+                patch("agent.fetch_forecast", return_value=self._make_day()),
+                redirect_stdout(recheck_out),
+            ):
+                recheck_code = agent_main(["--recheck"])
+            self.assertEqual(recheck_code, 0)
+            self.assertIn("Still qualifies", recheck_out.getvalue())
+
+    def test_recheck_cli_reports_incomplete_for_api_null_through_normalizer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "saved_round.json"
+            clean_day = normalize_open_meteo_hourly(self._make_api_payload())
+            with (
+                patch.object(agent_mod, "DEFAULT_SAVED_ROUND_PATH", save_path),
+                patch.object(agent_mod, "build_agent", side_effect=AssertionError("Ollama must not be called")),
+                patch("agent.fetch_forecast", return_value=clean_day),
+                redirect_stdout(StringIO()),
+            ):
+                save_code = agent_main(
+                    [
+                        "--save-round",
+                        "--course",
+                        "torrey-pines-south",
+                        "--date",
+                        "2027-01-02",
+                        "--holes",
+                        "9",
+                        "--start-time",
+                        "10:00",
+                    ]
+                )
+            self.assertEqual(save_code, 0)
+
+            null_payload = self._make_api_payload(
+                null_overrides={
+                    10: {"wind_speed_10m": None, "precipitation_probability": None},
+                    12: {"precipitation": None},
+                }
+            )
+            normalized_nulls = normalize_open_meteo_hourly(null_payload)
+            recheck_err = StringIO()
+            with (
+                patch.object(agent_mod, "DEFAULT_SAVED_ROUND_PATH", save_path),
+                patch.object(agent_mod, "build_agent", side_effect=AssertionError("Ollama must not be called")),
+                patch("agent.fetch_forecast", return_value=normalized_nulls),
+                patch("sys.stderr", recheck_err),
+            ):
+                recheck_code = agent_main(["--recheck"])
+
+            self.assertEqual(recheck_code, 1)
+            output = recheck_err.getvalue()
+            self.assertIn("Forecast incomplete", output)
+            self.assertIn("missing wind_mph at 2027-01-02T10:00", output)
+            self.assertIn("missing precip_prob at 2027-01-02T10:00", output)
+            self.assertIn("missing precip_in at 2027-01-02T12:00", output)
+            self.assertIn("no alternative window was substituted", output)
+
+
 if __name__ == "__main__":
     unittest.main()

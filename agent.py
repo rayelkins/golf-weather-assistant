@@ -14,15 +14,23 @@ import argparse
 from contextvars import ContextVar
 from datetime import date as dt_date, datetime, timedelta
 import json
+import math
 import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 from typing import Any, Callable, Sequence
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from ranking import DEFAULT_ROUND_PREFERENCES, compare_course_rounds, rank_rounds
+from ranking import (
+    DEFAULT_ROUND_PREFERENCES,
+    compare_course_rounds,
+    evaluate_round_window,
+    merge_round_preferences,
+    rank_rounds,
+)
 from weather import WeatherError, fetch_forecast, load_courses, resolve_course, validate_booking_url
 
 try:
@@ -38,6 +46,7 @@ except ImportError:  # pragma: no cover - allows importing/testing tool without 
 
 DEFAULT_COURSES_PATH = Path(__file__).resolve().parent / "courses.json"
 DEFAULT_FAVORITES_PATH = Path(__file__).resolve().parent / "favorites.json"
+DEFAULT_SAVED_ROUND_PATH = Path(__file__).resolve().parent / "saved_round.json"
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
 DEFAULT_OLLAMA_MODEL = "qwen3:4b"
 LOCAL_OLLAMA_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -1012,13 +1021,559 @@ def run_agent_request(
     }
 
 
+_REQUIRED_PREF_NUMBERS = (
+    "max_precip_in_per_hour",
+    "max_precip_total_in",
+    "max_precip_prob",
+    "max_wind_mph",
+    "max_gust_mph",
+    "max_cloud_cover_pct",
+)
+_REQUIRED_SAVED_ROUND_KEYS = (
+    "course_id",
+    "course_name",
+    "date",
+    "start_time",
+    "end_time",
+    "holes",
+    "finish_by",
+    "preferences",
+)
+
+
+def _is_finite_number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
+
+
+def _parse_start_time_hhmm(start_time: str) -> tuple[int, int]:
+    """Parse an exact-hour local start time in HH:MM format (e.g. '10:00')."""
+    if isinstance(start_time, bool) or not isinstance(start_time, str):
+        raise ValueError("start_time must be an exact hour in HH:MM format (for example: '10:00').")
+    cleaned = start_time.strip()
+    match = re.fullmatch(r"(\d{1,2}):(\d{2})", cleaned)
+    if not match:
+        raise ValueError(
+            f"Invalid start_time {start_time!r}; use exact-hour 24-hour HH:MM format (for example: '10:00')."
+        )
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if not (0 <= hour <= 23 and minute == 0):
+        raise ValueError(
+            f"Invalid start_time {start_time!r}; start time must be on the hour (for example: '10:00')."
+        )
+    return hour, minute
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Write JSON atomically in the target directory so failures preserve existing files."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = fh.name
+            json.dump(payload, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
+def save_round(
+    course: str,
+    date: str,
+    *,
+    holes: int = 18,
+    finish_by: str | None = None,
+    start_time: str | None = None,
+    saved_round_path: Path | None = None,
+    catalog: list[dict[str, Any]] | None = None,
+    fetch_fn: Callable[..., list[dict[str, Any]]] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Save one qualifying round window locally without invoking Ollama.
+
+    Never creates or overwrites saved_round.json unless the chosen window qualifies.
+    """
+    if "://" in course:
+        return {"error": "Pass a course name or alias, not a URL."}
+
+    try:
+        round_prefs, finish_by_label, schedule_conflict_reason = _build_round_prefs(
+            holes=holes,
+            finish_by=finish_by,
+        )
+        requested_hour: int | None = None
+        if start_time is not None:
+            requested_hour, _ = _parse_start_time_hhmm(start_time)
+        target_date = resolve_target_date(date, now=now)
+        active_catalog = catalog if catalog is not None else load_courses(DEFAULT_COURSES_PATH)
+        resolved = resolve_course(course, active_catalog)
+    except (KeyError, ValueError) as exc:
+        return {"error": str(exc)}
+
+    if schedule_conflict_reason is not None:
+        return {"error": schedule_conflict_reason}
+
+    active_fetch = fetch_fn if fetch_fn is not None else fetch_forecast
+    try:
+        hourly = active_fetch(resolved, start_date=target_date, end_date=target_date)
+    except WeatherError as exc:
+        return {"error": f"Forecast unavailable: {exc}"}
+
+    day_hours = [hour for hour in hourly if hour["time"].startswith(target_date)]
+    if not day_hours:
+        return {"error": f"Forecast incomplete: no forecast hours available for {target_date}."}
+
+    merged_prefs = merge_round_preferences(round_prefs)
+    ranked = rank_rounds(day_hours, preferences=merged_prefs)
+    if ranked["status"] != "ok" or not ranked["windows"]:
+        fallback = ranked.get("fallback") or {}
+        explanation = fallback.get("explanation") or f"No qualifying window found for {target_date}."
+        return {"error": f"Round not saved because no window qualified: {explanation}"}
+
+    chosen: dict[str, Any] | None = None
+    if requested_hour is None:
+        chosen = ranked["windows"][0]
+    else:
+        for window in ranked["windows"]:
+            win_start = datetime.fromisoformat(window["start_time"])
+            if win_start.hour == requested_hour and win_start.minute == 0:
+                chosen = window
+                break
+        if chosen is None:
+            return {
+                "error": (
+                    f"Round not saved: the {requested_hour:02d}:00 window on {target_date} "
+                    f"for {resolved['name']} does not qualify."
+                )
+            }
+
+    saved_at = (now.astimezone(LOCAL_TZ) if now is not None else datetime.now(LOCAL_TZ)).isoformat()
+    payload: dict[str, Any] = {
+        "course_id": resolved["id"],
+        "course_name": resolved["name"],
+        "date": target_date,
+        "start_time": chosen["start_time"],
+        "end_time": chosen["end_time"],
+        "holes": holes,
+        "finish_by": finish_by_label,
+        "preferences": merged_prefs,
+        "saved_at": saved_at,
+    }
+    target_path = saved_round_path if saved_round_path is not None else DEFAULT_SAVED_ROUND_PATH
+    try:
+        _atomic_write_json(target_path, payload)
+    except OSError as exc:
+        return {"error": f"Could not write saved round to {target_path}: {exc}"}
+
+    return {
+        "status": "saved",
+        "path": str(target_path),
+        "saved_round": payload,
+        "window": chosen,
+    }
+
+
+def _parse_saved_hour_iso(value: Any, field: str, tz: ZoneInfo) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Saved round field '{field}' must be a non-empty ISO-8601 timestamp string.")
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"Saved round field '{field}' is not a valid ISO-8601 timestamp: {value!r}.") from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz)
+    else:
+        dt = dt.astimezone(tz)
+    if dt.minute != 0 or dt.second != 0 or dt.microsecond != 0:
+        raise ValueError(f"Saved round field '{field}' must be aligned to an exact hour: {value!r}.")
+    return dt
+
+
+def load_saved_round(
+    path: Path,
+    catalog: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Load and strictly validate a saved round file and its redundant fields."""
+    save_hint = (
+        "Save a qualifying round first with: "
+        'python agent.py --save-round --course "<course>" --date YYYY-MM-DD'
+    )
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ValueError(f"No saved round found at {path}. {save_hint}") from exc
+    except OSError as exc:
+        raise ValueError(f"Could not read saved round at {path}: {exc}. {save_hint}") from exc
+
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in saved round {path}: {exc.msg}. {save_hint}") from exc
+
+    if not isinstance(data, dict):
+        raise ValueError(f"Saved round {path} must be a JSON object. {save_hint}")
+
+    for key in _REQUIRED_SAVED_ROUND_KEYS:
+        if key not in data:
+            raise ValueError(f"Saved round {path} is missing required field '{key}'.")
+
+    course_id = data["course_id"]
+    if not isinstance(course_id, str) or not course_id.strip() or course_id != course_id.strip():
+        raise ValueError(f"Invalid course_id {course_id!r} in saved round {path}.")
+    catalog_by_id = {c["id"]: c for c in catalog if isinstance(c.get("id"), str)}
+    resolved = catalog_by_id.get(course_id)
+    if resolved is None:
+        raise ValueError(f"Unknown course_id {course_id!r} in saved round {path}.")
+
+    course_name = data["course_name"]
+    if not isinstance(course_name, str) or course_name != resolved["name"]:
+        raise ValueError(
+            f"Saved round course_name {course_name!r} does not match canonical name "
+            f"{resolved['name']!r} for course_id {course_id!r}."
+        )
+
+    saved_date = data["date"]
+    if not isinstance(saved_date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", saved_date):
+        raise ValueError(f"Saved round date {saved_date!r} must be in YYYY-MM-DD format.")
+    try:
+        dt_date.fromisoformat(saved_date)
+    except ValueError as exc:
+        raise ValueError(f"Saved round date {saved_date!r} is not a valid calendar date.") from exc
+
+    holes = data["holes"]
+    if isinstance(holes, bool) or not isinstance(holes, int) or holes not in HOLE_DURATIONS:
+        raise ValueError(f"Saved round holes must be 9 or 18, got {holes!r}.")
+
+    prefs = data["preferences"]
+    if not isinstance(prefs, dict):
+        raise ValueError("Saved round 'preferences' must be a JSON object.")
+    for key in DEFAULT_ROUND_PREFERENCES:
+        if key not in prefs:
+            raise ValueError(f"Saved round preferences missing required field '{key}'.")
+
+    round_hours = prefs["round_hours"]
+    if isinstance(round_hours, bool) or not isinstance(round_hours, int) or round_hours != HOLE_DURATIONS[holes]:
+        raise ValueError(
+            f"Saved round preferences.round_hours ({round_hours!r}) is inconsistent with holes ({holes})."
+        )
+
+    tz_name = prefs["timezone"]
+    if tz_name != DEFAULT_ROUND_PREFERENCES["timezone"]:
+        raise ValueError(
+            f"Saved round preferences.timezone must be {DEFAULT_ROUND_PREFERENCES['timezone']!r}, got {tz_name!r}."
+        )
+    tz = ZoneInfo(str(tz_name))
+
+    start_hour = prefs["start_hour"]
+    end_hour = prefs["end_hour"]
+    if (
+        isinstance(start_hour, bool)
+        or not isinstance(start_hour, int)
+        or isinstance(end_hour, bool)
+        or not isinstance(end_hour, int)
+        or not (0 <= start_hour < end_hour <= 24)
+    ):
+        raise ValueError(
+            f"Saved round preferences start_hour/end_hour ({start_hour!r}, {end_hour!r}) are invalid."
+        )
+
+    for key in _REQUIRED_PREF_NUMBERS:
+        if not _is_finite_number(prefs[key]):
+            raise ValueError(f"Saved round preferences.{key} must be a finite number, got {prefs[key]!r}.")
+
+    finish_by_minutes = prefs["finish_by_minutes"]
+    finish_by = data["finish_by"]
+    if finish_by is None:
+        if finish_by_minutes is not None:
+            raise ValueError(
+                "Saved round finish_by is null, but preferences.finish_by_minutes is "
+                f"{finish_by_minutes!r}."
+            )
+        cutoff_minutes = end_hour * 60
+    else:
+        parsed_minutes, parsed_label = parse_finish_by(finish_by)
+        if finish_by != parsed_label:
+            raise ValueError(
+                f"Saved round finish_by {finish_by!r} must use canonical HH:MM format ({parsed_label!r})."
+            )
+        if isinstance(finish_by_minutes, bool) or not isinstance(finish_by_minutes, int) or finish_by_minutes != parsed_minutes:
+            raise ValueError(
+                f"Saved round preferences.finish_by_minutes ({finish_by_minutes!r}) "
+                f"does not match finish_by ({finish_by!r})."
+            )
+        cutoff_minutes = parsed_minutes
+
+    start_dt = _parse_saved_hour_iso(data["start_time"], "start_time", tz)
+    end_dt = _parse_saved_hour_iso(data["end_time"], "end_time", tz)
+
+    if start_dt.date().isoformat() != saved_date:
+        raise ValueError(
+            f"Saved round start_time ({data['start_time']}) does not match saved date ({saved_date})."
+        )
+    expected_end_dt = start_dt + timedelta(hours=round_hours)
+    if end_dt != expected_end_dt:
+        raise ValueError(
+            f"Saved round end_time ({data['end_time']}) does not match start_time + {round_hours}h "
+            f"({expected_end_dt.isoformat()})."
+        )
+    if start_dt.hour < start_hour:
+        raise ValueError(
+            f"Saved round start_time ({data['start_time']}) is before preferences.start_hour ({start_hour:02d}:00)."
+        )
+    if end_dt.date() != start_dt.date() or end_dt.hour * 60 + end_dt.minute > cutoff_minutes:
+        raise ValueError(
+            f"Saved round end_time ({data['end_time']}) exceeds the saved cutoff ({cutoff_minutes // 60:02d}:{cutoff_minutes % 60:02d})."
+        )
+
+    return data, resolved
+
+
+def recheck_saved_round(
+    *,
+    saved_round_path: Path | None = None,
+    catalog: list[dict[str, Any]] | None = None,
+    fetch_fn: Callable[..., list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Recheck the exact saved round window using fresh Open-Meteo data and saved preferences.
+
+    Never ranks windows or substitutes a different recommendation.
+    """
+    active_path = saved_round_path if saved_round_path is not None else DEFAULT_SAVED_ROUND_PATH
+    try:
+        active_catalog = catalog if catalog is not None else load_courses(DEFAULT_COURSES_PATH)
+        saved, resolved = load_saved_round(active_path, active_catalog)
+    except ValueError as exc:
+        return {
+            "status": "no_saved_round",
+            "exit_code": 1,
+            "error": str(exc),
+        }
+
+    active_fetch = fetch_fn if fetch_fn is not None else fetch_forecast
+    target_date = saved["date"]
+    try:
+        hourly = active_fetch(resolved, start_date=target_date, end_date=target_date)
+    except WeatherError as exc:
+        return {
+            "status": "forecast_unavailable",
+            "exit_code": 1,
+            "course": saved["course_name"],
+            "course_id": saved["course_id"],
+            "date": target_date,
+            "start_time": saved["start_time"],
+            "end_time": saved["end_time"],
+            "holes": saved["holes"],
+            "finish_by": saved["finish_by"],
+            "error": str(exc),
+        }
+
+    day_hours = [hour for hour in hourly if hour["time"].startswith(target_date)]
+    if not day_hours:
+        return {
+            "status": "forecast_incomplete",
+            "exit_code": 1,
+            "course": saved["course_name"],
+            "course_id": saved["course_id"],
+            "date": target_date,
+            "start_time": saved["start_time"],
+            "end_time": saved["end_time"],
+            "holes": saved["holes"],
+            "finish_by": saved["finish_by"],
+            "reasons": [f"No forecast hours available for {target_date}."],
+        }
+
+    evaluated = evaluate_round_window(
+        day_hours,
+        saved["start_time"],
+        preferences=saved["preferences"],
+    )
+    if not evaluated["complete"]:
+        return {
+            "status": "forecast_incomplete",
+            "exit_code": 1,
+            "course": saved["course_name"],
+            "course_id": saved["course_id"],
+            "date": target_date,
+            "start_time": evaluated["start_time"],
+            "end_time": evaluated["end_time"],
+            "holes": saved["holes"],
+            "finish_by": saved["finish_by"],
+            "reasons": evaluated["reasons"],
+        }
+
+    if evaluated["qualified"]:
+        return {
+            "status": "still_qualifies",
+            "exit_code": 0,
+            "course": saved["course_name"],
+            "course_id": saved["course_id"],
+            "date": target_date,
+            "start_time": evaluated["start_time"],
+            "end_time": evaluated["end_time"],
+            "holes": saved["holes"],
+            "finish_by": saved["finish_by"],
+            "metrics": evaluated["metrics"],
+            "reasons": evaluated["reasons"],
+        }
+
+    return {
+        "status": "no_longer_qualifies",
+        "exit_code": 0,
+        "course": saved["course_name"],
+        "course_id": saved["course_id"],
+        "date": target_date,
+        "start_time": evaluated["start_time"],
+        "end_time": evaluated["end_time"],
+        "holes": saved["holes"],
+        "finish_by": saved["finish_by"],
+        "metrics": evaluated["metrics"],
+        "reasons": evaluated["reasons"],
+    }
+
+
+def format_save_round_result(result: dict[str, Any]) -> str:
+    """Format a successful save_round() result for CLI output."""
+    saved = result["saved_round"]
+    win_range = _format_window_time_range(saved["start_time"], saved["end_time"])
+    metrics = (result.get("window") or {}).get("metrics") or {}
+    cutoff_clause = (
+        f", finish by {_format_cutoff_time(saved['finish_by'])}"
+        if saved.get("finish_by")
+        else ""
+    )
+    return "\n".join(
+        [
+            f"Saved qualifying round to {result['path']}:",
+            f"- {saved['course_name']} on {saved['date']} ({saved['holes']} holes, {win_range}{cutoff_clause})",
+            f"- Forecast: {_format_metrics(metrics)}.",
+        ]
+    )
+
+
+def format_recheck_result(result: dict[str, Any]) -> str:
+    """Format a recheck_saved_round() result deterministically in Python."""
+    status = result.get("status")
+    if status == "no_saved_round":
+        return f"No saved round to recheck: {result.get('error', '')}"
+
+    course = result.get("course", "")
+    target_date = result.get("date", "")
+    holes = result.get("holes", 18)
+    win_range = _format_window_time_range(result["start_time"], result["end_time"])
+    finish_by = result.get("finish_by")
+    cutoff_clause = (
+        f", finish by {_format_cutoff_time(finish_by)}"
+        if isinstance(finish_by, str) and ":" in finish_by
+        else ""
+    )
+    header = f"{course} on {target_date} ({holes} holes, {win_range}{cutoff_clause})"
+
+    if status == "still_qualifies":
+        metrics = result.get("metrics") or {}
+        return "\n".join(
+            [
+                f"Still qualifies: {header}.",
+                f"Fresh forecast: {_format_metrics(metrics)}.",
+            ]
+        )
+
+    if status == "no_longer_qualifies":
+        metrics = result.get("metrics") or {}
+        reasons = "; ".join(result.get("reasons") or [])
+        return "\n".join(
+            [
+                f"No longer qualifies: {header}.",
+                f"Fresh forecast: {_format_metrics(metrics)}.",
+                f"Reasons: {reasons}.",
+                "No alternative window was ranked or substituted.",
+            ]
+        )
+
+    if status == "forecast_unavailable":
+        return "\n".join(
+            [
+                f"Forecast unavailable for saved round: {header}.",
+                f"Error: {result.get('error', 'unknown error')}",
+            ]
+        )
+
+    reasons = "; ".join(result.get("reasons") or [])
+    return "\n".join(
+        [
+            f"Forecast incomplete for saved round: {header}.",
+            f"Missing data: {reasons}.",
+            "Missing data is never treated as qualifying; no alternative window was substituted.",
+        ]
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Golf weather assistant (Strands + Ollama).")
     parser.add_argument("prompt", nargs="?", help="Question for the golf weather agent.")
     parser.add_argument("--model", help=f"Ollama model ID (default: {DEFAULT_OLLAMA_MODEL}).")
     parser.add_argument("--host", help=f"Ollama host URL (default: {DEFAULT_OLLAMA_HOST}).")
     parser.add_argument("--debug", action="store_true", help="Print tool input/output to stderr.")
+    parser.add_argument(
+        "--save-round",
+        action="store_true",
+        help="Fetch and save one qualifying round window locally to saved_round.json (no Ollama).",
+    )
+    parser.add_argument("--course", help="Course name, ID, or alias for --save-round.")
+    parser.add_argument("--date", help="Date for --save-round (YYYY-MM-DD, today, tomorrow, or this <weekday>).")
+    parser.add_argument("--holes", type=int, default=18, help="Hole count for --save-round: 9 or 18 (default: 18).")
+    parser.add_argument("--finish-by", help="Optional same-day local finish-by cutoff for --save-round.")
+    parser.add_argument("--start-time", help="Optional exact-hour start time (HH:MM) for --save-round.")
+    parser.add_argument(
+        "--recheck",
+        action="store_true",
+        help="Recheck the exact saved round window in saved_round.json using fresh Open-Meteo data (no Ollama).",
+    )
     args = parser.parse_args(argv)
+
+    if args.recheck and args.save_round:
+        print("Error: --recheck and --save-round cannot be used together.", file=sys.stderr)
+        return 1
+
+    if args.recheck:
+        if args.prompt or args.course or args.date or args.finish_by or args.start_time:
+            print("Error: --recheck does not accept a prompt or --save-round options.", file=sys.stderr)
+            return 1
+        result = recheck_saved_round()
+        stream = sys.stdout if result["exit_code"] == 0 else sys.stderr
+        print(format_recheck_result(result), file=stream)
+        return int(result["exit_code"])
+
+    if args.save_round:
+        if args.prompt:
+            print("Error: --save-round does not accept a prompt.", file=sys.stderr)
+            return 1
+        if not args.course or not args.date:
+            print("Error: --save-round requires both --course and --date.", file=sys.stderr)
+            return 1
+        result = save_round(
+            course=args.course,
+            date=args.date,
+            holes=args.holes,
+            finish_by=args.finish_by,
+            start_time=args.start_time,
+        )
+        if "error" in result:
+            print(f"Error: {result['error']}", file=sys.stderr)
+            return 1
+        print(format_save_round_result(result))
+        return 0
 
     global _DEBUG, _LAST_FAVORITES_RESULT, _LAST_TOOL_RESULT
     _DEBUG = bool(args.debug)

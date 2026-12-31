@@ -377,6 +377,182 @@ def compare_course_rounds(entries: list[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _index_hourly_by_local_hour(
+    hourly_data: list[Mapping[str, Any]],
+    tz: ZoneInfo,
+) -> dict[datetime, Mapping[str, Any]]:
+    """Index valid hourly forecast entries by exact local hour."""
+    by_hour: dict[datetime, Mapping[str, Any]] = {}
+    for entry in hourly_data:
+        raw_time = entry.get("time")
+        if not isinstance(raw_time, str):
+            continue
+        try:
+            dt = _parse_local_hour(raw_time, tz).replace(minute=0, second=0, microsecond=0)
+        except ValueError:
+            continue
+        by_hour[dt] = entry
+    return by_hour
+
+
+def _evaluate_indexed_window(
+    by_hour: Mapping[datetime, Mapping[str, Any]],
+    start_dt: datetime,
+    prefs: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Evaluate a single round window starting at start_dt against prefs.
+
+    Precipitation alignment:
+      Hourly precipitation (`precip_in`) at timestamp T represents accumulation
+      over the preceding hour (T-1h, T]. A round starting at t0 covering
+      [t0, t0+round_hours) therefore aligns precipitation with
+      t0+1h .. t0+round_hours.
+
+    Missing data:
+      Any missing forecast hour (including the trailing precipitation hour) or
+      missing/null/non-finite required value marks the window incomplete and
+      unqualified.
+    """
+    round_hours = int(prefs["round_hours"])
+    max_precip_hr = float(prefs["max_precip_in_per_hour"])
+    max_precip_total = float(prefs["max_precip_total_in"])
+    max_precip_prob = float(prefs["max_precip_prob"])
+    max_wind = float(prefs["max_wind_mph"])
+    max_gust = float(prefs["max_gust_mph"])
+    max_cloud = float(prefs["max_cloud_cover_pct"])
+
+    end_dt = start_dt + timedelta(hours=round_hours)
+    play_dts = [start_dt + timedelta(hours=offset) for offset in range(round_hours)]
+    precip_dts = [start_dt + timedelta(hours=offset) for offset in range(1, round_hours + 1)]
+
+    missing_reasons: list[str] = []
+    winds: list[float] = []
+    gusts: list[float] = []
+    clouds: list[float] = []
+    precip_probs: list[float] = []
+    precips: list[float] = []
+
+    for dt in play_dts:
+        entry = by_hour.get(dt)
+        label = dt.strftime("%Y-%m-%dT%H:%M")
+        if entry is None:
+            missing_reasons.append(f"missing forecast hour {label}")
+            continue
+        for field in _REQUIRED_PLAY_FIELDS:
+            val = _read_number(entry, field)
+            if val is None:
+                missing_reasons.append(f"missing {field} at {label}")
+            elif field == "wind_mph":
+                winds.append(val)
+            elif field == "wind_gust_mph":
+                gusts.append(val)
+            elif field == "cloud_cover_pct":
+                clouds.append(val)
+            elif field == "precip_prob":
+                precip_probs.append(val)
+
+    for dt in precip_dts:
+        entry = by_hour.get(dt)
+        label = dt.strftime("%Y-%m-%dT%H:%M")
+        if entry is None:
+            missing_reasons.append(f"missing precipitation hour {label}")
+            continue
+        val = _read_number(entry, "precip_in")
+        if val is None:
+            missing_reasons.append(f"missing precip_in at {label}")
+        else:
+            precips.append(val)
+
+    start_iso = start_dt.isoformat()
+    end_iso = end_dt.isoformat()
+
+    if missing_reasons:
+        return {
+            "start_time": start_iso,
+            "end_time": end_iso,
+            "qualified": False,
+            "complete": False,
+            "metrics": None,
+            "reasons": missing_reasons,
+        }
+
+    total_precip = round(sum(precips), 4)
+    max_precip_in = max(precips)
+    peak_precip_prob = max(precip_probs)
+    avg_wind = round(sum(winds) / len(winds), 2)
+    peak_gust = max(gusts)
+    avg_cloud = round(sum(clouds) / len(clouds), 2)
+
+    metrics = {
+        "total_precip_in": total_precip,
+        "max_precip_in_per_hour": max_precip_in,
+        "max_precip_prob": peak_precip_prob,
+        "avg_wind_mph": avg_wind,
+        "max_gust_mph": peak_gust,
+        "avg_cloud_cover_pct": avg_cloud,
+    }
+
+    disq_reasons: list[str] = []
+    for dt, amount in zip(precip_dts, precips):
+        if amount > max_precip_hr:
+            amount_str = f"{amount:.2f} in" if amount >= 0.005 else "<0.01 in"
+            disq_reasons.append(
+                f"rain forecast during round ({amount_str} ending {dt.strftime('%H:%M')})"
+            )
+    if total_precip > max_precip_total and not disq_reasons:
+        disq_reasons.append(f"total rain exceeds max ({total_precip:.2f} in > {max_precip_total:.2f} in)")
+    if peak_precip_prob > max_precip_prob:
+        disq_reasons.append(f"rain probability exceeds max ({peak_precip_prob:.0f}% > {max_precip_prob:.0f}%)")
+    if avg_wind > max_wind:
+        disq_reasons.append(f"wind exceeds max ({avg_wind:.1f} mph > {max_wind:.1f} mph)")
+    if peak_gust > max_gust:
+        disq_reasons.append(f"gusts exceed max ({peak_gust:.0f} mph > {max_gust:.0f} mph)")
+    if avg_cloud > max_cloud:
+        disq_reasons.append(f"cloud cover exceeds max ({avg_cloud:.0f}% > {max_cloud:.0f}%)")
+
+    if disq_reasons:
+        return {
+            "start_time": start_iso,
+            "end_time": end_iso,
+            "qualified": False,
+            "complete": True,
+            "metrics": metrics,
+            "reasons": disq_reasons,
+        }
+
+    reasons = [
+        f"dry ({total_precip:.2f} in, max {peak_precip_prob:.0f}% prob)",
+        f"manageable wind (avg {avg_wind:.1f} mph, gusts {peak_gust:.0f} mph)",
+        f"cloud cover ({avg_cloud:.0f}% avg)",
+    ]
+    return {
+        "start_time": start_iso,
+        "end_time": end_iso,
+        "qualified": True,
+        "complete": True,
+        "metrics": metrics,
+        "reasons": reasons,
+    }
+
+
+def evaluate_round_window(
+    hourly_data: list[Mapping[str, Any]],
+    start_time: str,
+    preferences: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluate one exact round window without ranking or substituting alternatives."""
+    prefs = merge_round_preferences(preferences)
+    round_hours = int(prefs["round_hours"])
+    if round_hours < 1:
+        raise ValueError(f"round_hours must be at least 1, got {round_hours!r}.")
+    tz = ZoneInfo(str(prefs["timezone"]))
+    start_dt = _parse_local_hour(start_time, tz)
+    if start_dt.minute != 0 or start_dt.second != 0 or start_dt.microsecond != 0:
+        raise ValueError(f"start_time must be aligned to an exact hour, got {start_time!r}.")
+    by_hour = _index_hourly_by_local_hour(hourly_data, tz)
+    return _evaluate_indexed_window(by_hour, start_dt, prefs)
+
+
 def rank_rounds(
     hourly_data: list[Mapping[str, Any]],
     preferences: Mapping[str, Any] | None = None,
@@ -410,24 +586,8 @@ def rank_rounds(
     raw_finish_by_minutes = prefs.get("finish_by_minutes")
     cutoff_minutes = end_bound * 60 if raw_finish_by_minutes is None else int(raw_finish_by_minutes)
     cutoff_label = f"{cutoff_minutes // 60:02d}:{cutoff_minutes % 60:02d}"
-    max_precip_hr = float(prefs["max_precip_in_per_hour"])
-    max_precip_total = float(prefs["max_precip_total_in"])
-    max_precip_prob = float(prefs["max_precip_prob"])
-    max_wind = float(prefs["max_wind_mph"])
-    max_gust = float(prefs["max_gust_mph"])
-    max_cloud = float(prefs["max_cloud_cover_pct"])
 
-    # Index valid timestamps by exact local hour key.
-    by_hour: dict[datetime, Mapping[str, Any]] = {}
-    for entry in hourly_data:
-        raw_time = entry.get("time")
-        if not isinstance(raw_time, str):
-            continue
-        try:
-            dt = _parse_local_hour(raw_time, tz).replace(minute=0, second=0, microsecond=0)
-        except ValueError:
-            continue
-        by_hour[dt] = entry
+    by_hour = _index_hourly_by_local_hour(hourly_data, tz)
 
     qualifying: list[dict[str, Any]] = []
     disqualified: list[dict[str, Any]] = []
@@ -441,129 +601,18 @@ def rank_rounds(
         if end_dt.date() != start_dt.date() or end_dt.hour * 60 + end_dt.minute > cutoff_minutes:
             continue
 
-        play_dts = [start_dt + timedelta(hours=offset) for offset in range(round_hours)]
-        precip_dts = [start_dt + timedelta(hours=offset) for offset in range(1, round_hours + 1)]
-
-        missing_reasons: list[str] = []
-        winds: list[float] = []
-        gusts: list[float] = []
-        clouds: list[float] = []
-        precip_probs: list[float] = []
-        precips: list[float] = []
-
-        for dt in play_dts:
-            entry = by_hour.get(dt)
-            label = dt.strftime("%Y-%m-%dT%H:%M")
-            if entry is None:
-                missing_reasons.append(f"missing forecast hour {label}")
-                continue
-            for field in _REQUIRED_PLAY_FIELDS:
-                val = _read_number(entry, field)
-                if val is None:
-                    missing_reasons.append(f"missing {field} at {label}")
-                elif field == "wind_mph":
-                    winds.append(val)
-                elif field == "wind_gust_mph":
-                    gusts.append(val)
-                elif field == "cloud_cover_pct":
-                    clouds.append(val)
-                elif field == "precip_prob":
-                    precip_probs.append(val)
-
-        for dt in precip_dts:
-            entry = by_hour.get(dt)
-            label = dt.strftime("%Y-%m-%dT%H:%M")
-            if entry is None:
-                missing_reasons.append(f"missing precipitation hour {label}")
-                continue
-            val = _read_number(entry, "precip_in")
-            if val is None:
-                missing_reasons.append(f"missing precip_in at {label}")
-            else:
-                precips.append(val)
-
-        start_iso = start_dt.isoformat()
-        end_iso = end_dt.isoformat()
-
-        if missing_reasons:
-            disqualified.append(
-                {
-                    "start_time": start_iso,
-                    "end_time": end_iso,
-                    "qualified": False,
-                    "complete": False,
-                    "metrics": None,
-                    "reasons": missing_reasons,
-                }
-            )
+        window = _evaluate_indexed_window(by_hour, start_dt, prefs)
+        if not window["complete"]:
+            disqualified.append(window)
             continue
 
-        total_precip = round(sum(precips), 4)
-        max_precip_in = max(precips)
-        peak_precip_prob = max(precip_probs)
-        avg_wind = round(sum(winds) / len(winds), 2)
-        peak_gust = max(gusts)
-        avg_cloud = round(sum(clouds) / len(clouds), 2)
-
-        metrics = {
-            "total_precip_in": total_precip,
-            "max_precip_in_per_hour": max_precip_in,
-            "max_precip_prob": peak_precip_prob,
-            "avg_wind_mph": avg_wind,
-            "max_gust_mph": peak_gust,
-            "avg_cloud_cover_pct": avg_cloud,
-        }
-
-        disq_reasons: list[str] = []
-        for dt, amount in zip(precip_dts, precips):
-            if amount > max_precip_hr:
-                amount_str = f"{amount:.2f} in" if amount >= 0.005 else "<0.01 in"
-                disq_reasons.append(
-                    f"rain forecast during round ({amount_str} ending {dt.strftime('%H:%M')})"
-                )
-        if total_precip > max_precip_total and not disq_reasons:
-            disq_reasons.append(f"total rain exceeds max ({total_precip:.2f} in > {max_precip_total:.2f} in)")
-        if peak_precip_prob > max_precip_prob:
-            disq_reasons.append(f"rain probability exceeds max ({peak_precip_prob:.0f}% > {max_precip_prob:.0f}%)")
-        if avg_wind > max_wind:
-            disq_reasons.append(f"wind exceeds max ({avg_wind:.1f} mph > {max_wind:.1f} mph)")
-        if peak_gust > max_gust:
-            disq_reasons.append(f"gusts exceed max ({peak_gust:.0f} mph > {max_gust:.0f} mph)")
-        if avg_cloud > max_cloud:
-            disq_reasons.append(f"cloud cover exceeds max ({avg_cloud:.0f}% > {max_cloud:.0f}%)")
-
-        rank_key = window_rank_key(
-            {"metrics": metrics, "start_time": start_iso}
-        )
-
-        if disq_reasons:
-            window = {
-                "start_time": start_iso,
-                "end_time": end_iso,
-                "qualified": False,
-                "complete": True,
-                "metrics": metrics,
-                "reasons": disq_reasons,
-            }
+        rank_key = window_rank_key(window)
+        if window["qualified"]:
+            window["_rank_key"] = rank_key
+            qualifying.append(window)
+        else:
             disqualified.append(window)
             complete_disqualified.append((rank_key, window))
-        else:
-            reasons = [
-                f"dry ({total_precip:.2f} in, max {peak_precip_prob:.0f}% prob)",
-                f"manageable wind (avg {avg_wind:.1f} mph, gusts {peak_gust:.0f} mph)",
-                f"cloud cover ({avg_cloud:.0f}% avg)",
-            ]
-            qualifying.append(
-                {
-                    "start_time": start_iso,
-                    "end_time": end_iso,
-                    "qualified": True,
-                    "complete": True,
-                    "metrics": metrics,
-                    "reasons": reasons,
-                    "_rank_key": rank_key,
-                }
-            )
 
     if qualifying:
         qualifying.sort(key=lambda w: w["_rank_key"])
