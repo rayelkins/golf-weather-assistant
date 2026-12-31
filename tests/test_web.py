@@ -1512,5 +1512,146 @@ class ManageFavoritesTests(unittest.TestCase):
         self.assertIn("data-saved-round-changes", js)
 
 
+class FallbackReasonNoteTests(unittest.TestCase):
+    def test_fallback_banner_shows_top_fallback_reason_from_favorites_fixture(self) -> None:
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+
+        app_js = (Path(__file__).resolve().parent.parent / "static" / "app.js").read_text(
+            encoding="utf-8"
+        )
+        fixture_path = Path(__file__).resolve().parent / "fixtures" / "favorites_comparison_sample.json"
+        fixture_text = fixture_path.read_text(encoding="utf-8")
+
+        harness = f"""
+const fs = require("fs");
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = String(tag).toUpperCase();
+    this.className = "";
+    this.textContent = "";
+    this.children = [];
+    this.attrs = {{}};
+    this.hidden = false;
+    this.disabled = false;
+    this.value = "";
+    this.style = {{}};
+    this.listeners = {{}};
+  }}
+  get firstChild() {{ return this.children[0] || null; }}
+  appendChild(child) {{ this.children.push(child); return child; }}
+  removeChild(child) {{
+    const i = this.children.indexOf(child);
+    if (i >= 0) this.children.splice(i, 1);
+    return child;
+  }}
+  setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  addEventListener(type, fn) {{ this.listeners[type] = fn; }}
+  querySelector() {{ return null; }}
+  querySelectorAll() {{ return []; }}
+}}
+const byId = new Map();
+const getEl = (id) => {{
+  if (!byId.has(id)) byId.set(id, new FakeNode("div"));
+  return byId.get(id);
+}};
+global.document = {{
+  createElement: (tag) => new FakeNode(tag),
+  getElementById: getEl,
+  querySelectorAll: () => [],
+}};
+global.window = {{ confirm: () => false }};
+global.fetch = async () => ({{ ok: false, json: async () => ({{}}) }});
+
+const src = {json.dumps(app_js)}.replace(
+  "  setDefaultDate();",
+  "  global.__renderResults = renderResults;\\n  setDefaultDate();"
+);
+eval(src);
+
+function allText(node) {{
+  return [node.textContent || "", ...node.children.map(allText)].filter(Boolean).join("\\n");
+}}
+function findByClass(node, cls) {{
+  const out = [];
+  if ((node.className || "").split(/\\s+/).includes(cls)) out.push(node);
+  for (const c of node.children) out.push(...findByClass(c, cls));
+  return out;
+}}
+
+const results = getEl("results-content");
+const fixture = {fixture_text};
+global.__renderResults(fixture);
+const notes = findByClass(results, "cutoff-note").map((n) => n.textContent);
+const rows = findByClass(results, "scorecard-row");
+const topRowReason = findByClass(rows[0], "reasons-list")[0].children[0].textContent;
+
+const emptyTop = JSON.parse(JSON.stringify(fixture));
+emptyTop.ranked_courses[0].reasons = [];
+emptyTop.ranked_courses[0].best_window.reasons = [];
+global.__renderResults(emptyTop);
+const emptyTopNotes = findByClass(results, "cutoff-note").map((n) => n.textContent);
+
+const qualifying = {{
+  mode: "single",
+  course: "Mission Bay Golf Course",
+  course_id: "mission-bay-golf-course",
+  date: "2027-01-02",
+  holes: 9,
+  estimated_duration_hours: 2,
+  finish_by: "16:00",
+  status: "ok",
+  windows: [{{
+    start_time: "2027-01-02T08:00:00-08:00",
+    end_time: "2027-01-02T10:00:00-08:00",
+    qualified: true,
+    metrics: fixture.ranked_courses[0].best_window.metrics,
+    reasons: ["should not appear under qualifying banner"],
+  }}],
+}};
+global.__renderResults(qualifying);
+const qualifyingNotes = findByClass(results, "cutoff-note").map((n) => n.textContent);
+
+const singleFallback = {{
+  mode: "single",
+  course: "Mission Bay Golf Course",
+  course_id: "mission-bay-golf-course",
+  date: "2027-01-02",
+  holes: 9,
+  estimated_duration_hours: 2,
+  finish_by: "16:00",
+  status: "fallback",
+  fallback: {{
+    window: fixture.ranked_courses[0].best_window,
+  }},
+}};
+global.__renderResults(singleFallback);
+const singleNotes = findByClass(results, "cutoff-note").map((n) => n.textContent);
+
+console.log(JSON.stringify({{ notes, topRowReason, emptyTopNotes, qualifyingNotes, singleNotes }}));
+"""
+        proc = subprocess.run([node, "-e", harness], capture_output=True, text=True, check=True)
+        out = json.loads(proc.stdout)
+
+        expected = (
+            f"One reason this window missed your preferences: {out['topRowReason']}."
+        )
+        self.assertEqual(out["topRowReason"], "rain probability exceeds max (94% > 20%)")
+        self.assertIn(expected, out["notes"])
+        self.assertIn(expected, out["singleNotes"])
+        self.assertTrue(
+            all("One reason this window missed your preferences:" not in line for line in out["emptyTopNotes"]),
+            out["emptyTopNotes"],
+        )
+        self.assertTrue(
+            all("One reason this window missed your preferences:" not in line for line in out["qualifyingNotes"]),
+            out["qualifyingNotes"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

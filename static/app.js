@@ -877,6 +877,25 @@
     return section;
   }
 
+  function appendFallbackReasonNote(parent, reasons, windowData) {
+    const reasonList =
+      Array.isArray(reasons) && reasons.length > 0
+        ? reasons
+        : (windowData && Array.isArray(windowData.reasons) ? windowData.reasons : []);
+    const first = reasonList.length > 0 && typeof reasonList[0] === "string"
+      ? reasonList[0].trim()
+      : "";
+    if (!first) return;
+    const suffix = first.endsWith(".") ? "" : ".";
+    parent.appendChild(
+      el(
+        "p",
+        "cutoff-note",
+        `One reason this window missed your preferences: ${first}${suffix}`
+      )
+    );
+  }
+
   function renderResults(data) {
     clearNode(resultsContentEl);
 
@@ -980,6 +999,7 @@
             )
           );
         }
+        appendFallbackReasonNote(resultsContentEl, win.reasons, win);
         resultsContentEl.appendChild(buildWindowCard(data.course, win, false, win.reasons));
       } else if (status === "schedule_conflict") {
         const explanation =
@@ -1040,6 +1060,16 @@
               "cutoff-note",
               "These are unqualified fallback windows that miss your weather preferences."
             )
+          );
+        }
+        const topFallback = (data.ranked_courses || []).find(
+          (entry) => entry && entry.best_window
+        );
+        if (topFallback) {
+          appendFallbackReasonNote(
+            resultsContentEl,
+            topFallback.reasons,
+            topFallback.best_window
           );
         }
       } else if (status === "schedule_conflict") {
