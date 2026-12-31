@@ -1,6 +1,6 @@
 # Golf Weather Assistant
 
-Ranks golf courses and playable tee-time windows (default: 4-hour rounds) using the Python standard library and the free Open-Meteo API, with a thin Strands + local Ollama agent layer.
+Ranks public golf courses in San Diego County—plus Pebble Beach Golf Links, TPC Scottsdale (Stadium), and Bandon Dunes—and playable tee-time windows (default: 4-hour rounds) using the Python standard library and the free Open-Meteo API, with a thin Strands + local Ollama agent layer.
 
 ## Features
 
@@ -82,7 +82,7 @@ Supported date formats (resolved in `America/Los_Angeles`): `YYYY-MM-DD`, `today
 
 Override the model or host with `--model` / `--host` (or `OLLAMA_MODEL` / `OLLAMA_HOST`).
 
-Customize the course catalog by editing `courses.json` (currently 73 courses: 72 verified, 1 unverified: `salt-creek-golf-club`).
+Customize the course catalog by editing `courses.json` (currently 73 courses: 70 in San Diego County, plus Pebble Beach Golf Links in Pebble Beach, CA; TPC Scottsdale (Stadium) in Scottsdale, AZ; and Bandon Dunes in Bandon, OR — 72 verified, 1 unverified: `salt-creek-golf-club`).
 
 ## Tests
 
