@@ -378,6 +378,8 @@ def rank_rounds(
     """
     prefs = merge_round_preferences(preferences)
     round_hours = int(prefs["round_hours"])
+    if round_hours < 1:
+        raise ValueError(f"round_hours must be at least 1, got {round_hours!r}.")
     tz = ZoneInfo(str(prefs["timezone"]))
     start_bound = int(prefs["start_hour"])
     end_bound = int(prefs["end_hour"])

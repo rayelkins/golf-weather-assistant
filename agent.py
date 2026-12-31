@@ -20,7 +20,7 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from ranking import compare_course_rounds, rank_rounds
+from ranking import DEFAULT_ROUND_PREFERENCES, compare_course_rounds, rank_rounds
 from weather import WeatherError, fetch_forecast, load_courses, resolve_course
 
 try:
@@ -51,17 +51,20 @@ _WEEKDAYS = {
 MAX_COMPARISON_COURSES = 3
 SYSTEM_PROMPT = (
     "You are a concise golf weather assistant. "
-    "For one course, call get_golf_weather(course, date) with the course name/alias and the date phrase unchanged "
-    "(YYYY-MM-DD, 'today', 'tomorrow', or 'this Saturday'). "
-    "For comparing multiple courses on the same date, make one call to compare_golf_weather(courses, date) "
-    "passing the date phrase unchanged; do not call get_golf_weather repeatedly to compare courses. "
-    "If a tool returns an error asking for an explicit date or asking to narrow the list to at most 3 courses, "
-    "relay that request clearly. "
+    "For one course, call get_golf_weather(course, date, round_hours=4, finish_by=None) with the course name/alias "
+    "and the date phrase unchanged (YYYY-MM-DD, 'today', 'tomorrow', or 'this Saturday'). "
+    "For comparing multiple courses on the same date, make one call to "
+    "compare_golf_weather(courses, date, round_hours=4, finish_by=None) passing the date phrase unchanged; "
+    "do not call get_golf_weather repeatedly to compare courses. "
+    "Pass optional round_hours (default 4) and finish_by (e.g. '4 p.m.' or '16:00') when the user specifies "
+    "how long they expect to play or when they need to finish. "
+    "If a tool returns an error asking for an explicit date, a narrower course list (at most 3), "
+    "or a valid round duration/finish-by time, relay that request clearly. "
     "Never invent weather values, dates, or aliases, and never imply a tee time is available to book. "
     "Follow the Python ordering verbatim, limit any recommendation to the courses successfully checked, "
     "include each course's best window start–end time and key weather reasons, "
     "and keep unresolved courses, forecast failures, and insufficient data separate rather than ranking them as bad weather. "
-    "If status is 'fallback', state explicitly that no 4-hour window qualified and label each suggested window as an unqualified fallback. "
+    "If status is 'fallback', state explicitly that no window of the requested duration qualified and label each suggested window as an unqualified fallback. "
     "If status is 'tie', report the tied courses explicitly instead of picking one."
 )
 _DEBUG = False
@@ -122,18 +125,79 @@ def resolve_target_date(date_str: str, now: datetime | None = None) -> str:
     )
 
 
+def parse_finish_by_hour(finish_by: str | int) -> int:
+    """Parse a whole-hour finish-by cutoff (e.g. '4 p.m.', '16:00', 16) into a 0-24 hour."""
+    if isinstance(finish_by, bool):
+        raise ValueError("finish_by must be a whole hour like '4 p.m.' or '16:00'.")
+    if isinstance(finish_by, int):
+        if 1 <= finish_by <= 24:
+            return finish_by
+        raise ValueError(f"Invalid finish_by hour {finish_by!r}; expected an hour between 1 and 24.")
+    cleaned = re.sub(r"\s+", " ", str(finish_by).strip().lower()).rstrip(".?!")
+    if not cleaned:
+        raise ValueError("finish_by cannot be empty; use a whole hour like '4 p.m.' or '16:00'.")
+
+    # Normalize 'p.m.' / 'a.m.' to 'pm' / 'am'.
+    cleaned = cleaned.replace("p.m", "pm").replace("a.m", "am")
+    match_12 = re.fullmatch(r"(\d{1,2})(?::00)?\s*(am|pm)", cleaned)
+    if match_12:
+        hour = int(match_12.group(1))
+        meridiem = match_12.group(2)
+        if not 1 <= hour <= 12:
+            raise ValueError(f"Invalid finish_by time {finish_by!r}; use a whole hour like '4 p.m.' or '16:00'.")
+        if meridiem == "am":
+            return 0 if hour == 12 else hour
+        return 12 if hour == 12 else hour + 12
+
+    match_24 = re.fullmatch(r"(\d{1,2})(?::00)?", cleaned)
+    if match_24:
+        hour = int(match_24.group(1))
+        if 1 <= hour <= 24:
+            return hour
+
+    raise ValueError(
+        f"Unsupported finish_by time {finish_by!r}; please provide a whole hour like '4 p.m.' or '16:00'."
+    )
+
+
+def _build_round_prefs(round_hours: int = 4, finish_by: str | int | None = None) -> dict[str, Any]:
+    """Validate optional round duration and finish-by cutoff, returning rank_rounds preferences."""
+    if isinstance(round_hours, bool) or not isinstance(round_hours, int) or not 1 <= round_hours <= 12:
+        raise ValueError(f"round_hours must be an integer between 1 and 12, got {round_hours!r}.")
+    prefs: dict[str, Any] = {"round_hours": round_hours}
+    start_hour = int(DEFAULT_ROUND_PREFERENCES["start_hour"])
+    end_hour = int(DEFAULT_ROUND_PREFERENCES["end_hour"])
+    if finish_by is not None and str(finish_by).strip() != "":
+        end_hour = parse_finish_by_hour(finish_by)
+        prefs["end_hour"] = end_hour
+    if end_hour < start_hour + round_hours:
+        raise ValueError(
+            f"Cannot fit a {round_hours}-hour round starting at {start_hour:02d}:00 "
+            f"and finishing by {end_hour:02d}:00."
+        )
+    return prefs
+
+
 @tool
-def get_golf_weather(course: str, date: str) -> dict[str, Any]:
+def get_golf_weather(
+    course: str,
+    date: str,
+    round_hours: int = 4,
+    finish_by: str | None = None,
+) -> dict[str, Any]:
     """Get ranked tee-time windows and reasons for a golf course on a given date.
 
     Args:
         course: Course name, ID, or alias from courses.json (not a URL).
         date: Target date as YYYY-MM-DD, 'today', 'tomorrow', or 'this <weekday>' (America/Los_Angeles).
+        round_hours: Expected round duration in whole hours (default: 4).
+        finish_by: Optional finish-by cutoff as a whole hour (e.g. '4 p.m.' or '16:00').
     """
     if "://" in course:
         return {"error": "Pass a course name or alias, not a URL."}
 
     try:
+        round_prefs = _build_round_prefs(round_hours=round_hours, finish_by=finish_by)
         target_date = resolve_target_date(date)
         courses = load_courses(DEFAULT_COURSES_PATH)
         resolved = resolve_course(course, courses)
@@ -146,26 +210,34 @@ def get_golf_weather(course: str, date: str) -> dict[str, Any]:
         return {
             "course": resolved["name"],
             "date": target_date,
+            "round_hours": round_prefs["round_hours"],
+            "finish_by_hour": round_prefs.get("end_hour", DEFAULT_ROUND_PREFERENCES["end_hour"]),
             "windows": [],
             "error": f"No forecast hours available for {target_date}.",
         }
 
-    ranked = rank_rounds(day_hours)
+    ranked = rank_rounds(day_hours, preferences=round_prefs)
     result = {
         "course": resolved["name"],
         "location": resolved.get("location", ""),
         "date": target_date,
+        "round_hours": round_prefs["round_hours"],
+        "finish_by_hour": round_prefs.get("end_hour", DEFAULT_ROUND_PREFERENCES["end_hour"]),
         "status": ranked["status"],
         "windows": ranked["windows"][:5],
         "fallback": ranked["fallback"],
     }
     if _DEBUG:
-        print(f"[DEBUG tool input] course={course!r} date={date!r}", file=sys.stderr)
+        print(
+            f"[DEBUG tool input] course={course!r} date={date!r} "
+            f"round_hours={round_hours!r} finish_by={finish_by!r}",
+            file=sys.stderr,
+        )
         print(f"[DEBUG tool output] {result}", file=sys.stderr)
     return result
 
 
-def _build_comparison_summary(comparison: dict[str, Any]) -> str:
+def _build_comparison_summary(comparison: dict[str, Any], round_hours: int = 4) -> str:
     """Build a concise, deterministic summary scoped to successfully checked courses."""
     checked = len(comparison["ranked_courses"])
     status = comparison["status"]
@@ -182,24 +254,32 @@ def _build_comparison_summary(comparison: dict[str, Any]) -> str:
         )
     if status == "fallback":
         return (
-            f"No 4-hour window qualified at any of the {checked} successfully checked course(s). "
+            f"No {round_hours}-hour window qualified at any of the {checked} successfully checked course(s). "
             "Any shown windows are unqualified fallbacks."
         )
     return "No checked course had usable forecast data; no winner can be selected."
 
 
 @tool
-def compare_golf_weather(courses: list[str], date: str) -> dict[str, Any]:
+def compare_golf_weather(
+    courses: list[str],
+    date: str,
+    round_hours: int = 4,
+    finish_by: str | None = None,
+) -> dict[str, Any]:
     """Compare up to three unique golf courses on the same date.
 
     Args:
         courses: List of course names, IDs, or aliases from courses.json (not URLs).
         date: Target date phrase passed through unchanged (YYYY-MM-DD, 'today', 'tomorrow', or 'this <weekday>').
+        round_hours: Expected round duration in whole hours (default: 4).
+        finish_by: Optional finish-by cutoff as a whole hour (e.g. '4 p.m.' or '16:00').
     """
     if not isinstance(courses, list) or not courses:
         return {"error": "Provide a non-empty list of course names or aliases to compare."}
 
     try:
+        round_prefs = _build_round_prefs(round_hours=round_hours, finish_by=finish_by)
         target_date = resolve_target_date(date)
         catalog = load_courses(DEFAULT_COURSES_PATH)
     except ValueError as exc:
@@ -267,7 +347,7 @@ def compare_golf_weather(courses: list[str], date: str) -> dict[str, Any]:
                 }
             )
             continue
-        ranked = rank_rounds(day_hours)
+        ranked = rank_rounds(day_hours, preferences=round_prefs)
         course_entries.append(
             {
                 "course": resolved["name"],
@@ -278,14 +358,20 @@ def compare_golf_weather(courses: list[str], date: str) -> dict[str, Any]:
 
     comparison = compare_course_rounds(course_entries)
     comparison["date"] = target_date
+    comparison["round_hours"] = round_prefs["round_hours"]
+    comparison["finish_by_hour"] = round_prefs.get("end_hour", DEFAULT_ROUND_PREFERENCES["end_hour"])
     comparison["insufficient_data"] = empty_day_insufficient + comparison["insufficient_data"]
     comparison["unresolved"] = unresolved
     comparison["forecast_failures"] = forecast_failures
     comparison["duplicates_removed"] = duplicates_removed
-    comparison["summary"] = _build_comparison_summary(comparison)
+    comparison["summary"] = _build_comparison_summary(comparison, round_hours=round_prefs["round_hours"])
 
     if _DEBUG:
-        print(f"[DEBUG tool input] courses={courses!r} date={date!r}", file=sys.stderr)
+        print(
+            f"[DEBUG tool input] courses={courses!r} date={date!r} "
+            f"round_hours={round_hours!r} finish_by={finish_by!r}",
+            file=sys.stderr,
+        )
         print(f"[DEBUG tool output] {comparison}", file=sys.stderr)
     return comparison
 
