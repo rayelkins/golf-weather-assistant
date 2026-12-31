@@ -493,15 +493,33 @@
       const winRange =
         data.start_time && data.end_time ? formatWindowRange(data.start_time, data.end_time) : "n/a";
       const header = `${data.course} on ${data.date} (${data.holes} holes, ${winRange})`;
+      const changeDetails = [];
+      if (data.status === "still_qualifies" || data.status === "no_longer_qualifies") {
+        if (data.has_baseline === false) {
+          changeDetails.push(
+            "No saved baseline from when this round was saved; showing current forecast only."
+          );
+        } else if (Array.isArray(data.changes) && data.changes.length > 0) {
+          for (const line of data.changes) {
+            changeDetails.push(line);
+          }
+        } else if (data.has_baseline === true) {
+          changeDetails.push("No displayed metric changes since saved.");
+        }
+      }
       if (data.status === "still_qualifies") {
         setSavedRoundFeedback(
           "ok",
           `✓ Still qualifies: ${header}.`,
-          data.reasons || [],
+          [...(data.reasons || []), ...changeDetails],
           data.metrics || null
         );
       } else if (data.status === "no_longer_qualifies") {
-        const details = [...(data.reasons || []), "No alternative window was ranked or substituted."];
+        const details = [
+          ...(data.reasons || []),
+          ...changeDetails,
+          "No alternative window was ranked or substituted.",
+        ];
         setSavedRoundFeedback(
           "fail",
           `⚠ No longer qualifies: ${header}.`,

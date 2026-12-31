@@ -1767,6 +1767,146 @@ class SavedRoundRecheckTests(unittest.TestCase):
             self.assertIn("missing precip_in at 2027-01-02T12:00", output)
             self.assertIn("no alternative window was substituted", output)
 
+    def test_baseline_changes_threshold_crossing_order_and_immutability(self) -> None:
+        courses = load_courses(COURSES_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "saved_round.json"
+            base_day = self._make_day(
+                overrides={
+                    10: {"wind_mph": 6.0, "wind_gust_mph": 10.0, "cloud_cover_pct": 10.0, "precip_prob": 5.0},
+                    11: {"wind_mph": 6.0, "wind_gust_mph": 10.0, "cloud_cover_pct": 10.0, "precip_prob": 5.0},
+                }
+            )
+            save_res = agent_mod.save_round(
+                "torrey-pines-south",
+                "2027-01-02",
+                holes=9,
+                start_time="10:00",
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: base_day,
+            )
+            self.assertEqual(save_res["status"], "saved")
+            saved_bytes = save_path.read_bytes()
+            saved_json = json.loads(saved_bytes.decode("utf-8"))
+            self.assertIn("baseline_metrics", saved_json)
+            self.assertEqual(saved_json["baseline_metrics"]["avg_wind_mph"], 6.0)
+            self.assertEqual(saved_json["baseline_metrics"]["max_precip_prob"], 5.0)
+
+            # First recheck: cloud cover changes ordinarily (10% -> 25%), wind & rain prob cross max.
+            crossed_day = self._make_day(
+                overrides={
+                    10: {"wind_mph": 16.0, "wind_gust_mph": 18.0, "cloud_cover_pct": 25.0, "precip_prob": 35.0},
+                    11: {"wind_mph": 16.0, "wind_gust_mph": 18.0, "cloud_cover_pct": 25.0, "precip_prob": 35.0},
+                }
+            )
+            res1 = agent_mod.recheck_saved_round(
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: crossed_day,
+            )
+            self.assertEqual(res1["status"], "no_longer_qualifies")
+            self.assertTrue(res1["has_baseline"])
+            changes = res1["changes"]
+            self.assertGreaterEqual(len(changes), 3)
+            # Threshold crossings come before ordinary changes.
+            crossing_indices = [i for i, line in enumerate(changes) if "crossed max" in line]
+            ordinary_indices = [i for i, line in enumerate(changes) if "crossed max" not in line]
+            self.assertTrue(crossing_indices)
+            self.assertTrue(ordinary_indices)
+            self.assertLess(max(crossing_indices), min(ordinary_indices))
+            self.assertTrue(any("Rain probability: 5% → 35% (crossed max 20%)" in line for line in changes))
+            self.assertTrue(any("Avg wind: 6.0 mph → 16.0 mph (crossed max 15.0 mph)" in line for line in changes))
+            self.assertEqual(save_path.read_bytes(), saved_bytes)
+
+            # Second recheck with different weather still compares against the ORIGINAL 5% / 6.0 mph baseline.
+            still_ok_day = self._make_day(
+                overrides={
+                    10: {"wind_mph": 8.0, "wind_gust_mph": 12.0, "cloud_cover_pct": 10.2, "precip_prob": 10.0},
+                    11: {"wind_mph": 8.0, "wind_gust_mph": 12.0, "cloud_cover_pct": 10.2, "precip_prob": 10.0},
+                }
+            )
+            res2 = agent_mod.recheck_saved_round(
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: still_ok_day,
+            )
+            self.assertEqual(res2["status"], "still_qualifies")
+            self.assertTrue(res2["has_baseline"])
+            self.assertIn("Rain probability: 5% → 10%", res2["changes"])
+            self.assertIn("Avg wind: 6.0 mph → 8.0 mph", res2["changes"])
+            # Cloud cover 10.0 -> 10.2 displays identically as 10% -> 10%, so it is omitted.
+            self.assertFalse(any(line.startswith("Cloud cover:") for line in res2["changes"]))
+            self.assertEqual(save_path.read_bytes(), saved_bytes)
+
+    def test_exact_limit_and_just_over_limit_precision(self) -> None:
+        prefs = dict(agent_mod.DEFAULT_ROUND_PREFERENCES)
+        baseline = {
+            "total_precip_in": 0.0,
+            "max_precip_in_per_hour": 0.0,
+            "max_precip_prob": 20.0,
+            "avg_wind_mph": 15.0,
+            "max_gust_mph": 22.0,
+            "avg_cloud_cover_pct": 100.0,
+        }
+        # Exactly at every limit -> no crossing, no changes.
+        at_limit = dict(baseline)
+        self.assertEqual(agent_mod.summarize_saved_round_changes(baseline, at_limit, prefs), [])
+
+        # Just over avg_wind_mph limit (15.00 -> 15.04): escalates precision so it does not say 15.0 -> 15.0.
+        just_over = {**baseline, "avg_wind_mph": 15.04}
+        changes = agent_mod.summarize_saved_round_changes(baseline, just_over, prefs)
+        self.assertEqual(changes, ["Avg wind: 15 mph → 15.04 mph (crossed max 15 mph)"])
+
+    def test_legacy_saved_round_without_baseline_and_incomplete_recheck(self) -> None:
+        courses = load_courses(COURSES_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "saved_round.json"
+            agent_mod.save_round(
+                "torrey-pines-south",
+                "2027-01-02",
+                holes=9,
+                start_time="10:00",
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: self._make_day(),
+            )
+            legacy_data = json.loads(save_path.read_text(encoding="utf-8"))
+            legacy_data.pop("baseline_metrics", None)
+            save_path.write_text(json.dumps(legacy_data), encoding="utf-8")
+
+            res = agent_mod.recheck_saved_round(
+                saved_round_path=save_path,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: self._make_day(),
+            )
+            self.assertEqual(res["status"], "still_qualifies")
+            self.assertFalse(res["has_baseline"])
+            self.assertEqual(res["changes"], [])
+
+            # Incomplete forecast must emit no deltas even when baseline exists.
+            save_with_baseline = Path(tmp) / "saved_with_baseline.json"
+            agent_mod.save_round(
+                "torrey-pines-south",
+                "2027-01-02",
+                holes=9,
+                start_time="10:00",
+                saved_round_path=save_with_baseline,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: self._make_day(),
+            )
+            before_bytes = save_with_baseline.read_bytes()
+            missing_hour = [h for h in self._make_day() if h["time"] != "2027-01-02T12:00"]
+            inc = agent_mod.recheck_saved_round(
+                saved_round_path=save_with_baseline,
+                catalog=courses,
+                fetch_fn=lambda *a, **kw: missing_hour,
+            )
+            self.assertEqual(inc["status"], "forecast_incomplete")
+            self.assertTrue(inc["has_baseline"])
+            self.assertEqual(inc["changes"], [])
+            self.assertEqual(save_with_baseline.read_bytes(), before_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

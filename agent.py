@@ -1041,6 +1041,79 @@ _REQUIRED_SAVED_ROUND_KEYS = (
 )
 
 
+_BASELINE_METRIC_KEYS = (
+    "total_precip_in",
+    "max_precip_in_per_hour",
+    "max_precip_prob",
+    "avg_wind_mph",
+    "max_gust_mph",
+    "avg_cloud_cover_pct",
+)
+_METRIC_COMPARISON_SPECS = (
+    # (metric_key, pref_key, label, unit, default_decimals, precise_decimals)
+    ("max_precip_in_per_hour", "max_precip_in_per_hour", "Max hourly rain", " in", 2, 4),
+    ("total_precip_in", "max_precip_total_in", "Total rain", " in", 2, 4),
+    ("max_precip_prob", "max_precip_prob", "Rain probability", "%", 0, 2),
+    ("avg_wind_mph", "max_wind_mph", "Avg wind", " mph", 1, 2),
+    ("max_gust_mph", "max_gust_mph", "Peak gusts", " mph", 0, 2),
+    ("avg_cloud_cover_pct", "max_cloud_cover_pct", "Cloud cover", "%", 0, 2),
+)
+
+
+def _format_comparison_value(value: float, unit: str, decimals: int, *, precise: bool = False) -> str:
+    if unit == " in" and not precise and decimals == 2:
+        if 0 < value < 0.005:
+            return "<0.01 in"
+        return f"{value:.2f} in"
+    formatted = f"{value:.{decimals}f}"
+    if precise and "." in formatted:
+        formatted = formatted.rstrip("0").rstrip(".")
+    return f"{formatted}{unit}"
+
+
+def summarize_saved_round_changes(
+    baseline_metrics: dict[str, Any],
+    current_metrics: dict[str, Any],
+    preferences: dict[str, Any],
+) -> list[str]:
+    """Compare baseline and current window metrics using exact evaluate_round_window() rules.
+
+    Threshold crossings use strict `>` matching `_evaluate_indexed_window()` and are
+    returned before ordinary changes. Ordinary changes that display identically at
+    default precision are omitted; threshold crossings escalate precision when needed
+    so they never display contradictory equal values.
+    """
+    crossings: list[str] = []
+    ordinary: list[str] = []
+
+    for metric_key, pref_key, label, unit, default_dec, precise_dec in _METRIC_COMPARISON_SPECS:
+        saved_raw = baseline_metrics.get(metric_key)
+        curr_raw = current_metrics.get(metric_key)
+        limit_raw = preferences.get(pref_key)
+        if not (_is_finite_number(saved_raw) and _is_finite_number(curr_raw) and _is_finite_number(limit_raw)):
+            continue
+        saved_val = float(saved_raw)
+        curr_val = float(curr_raw)
+        limit_val = float(limit_raw)
+
+        saved_default = _format_comparison_value(saved_val, unit, default_dec)
+        curr_default = _format_comparison_value(curr_val, unit, default_dec)
+
+        if saved_val <= limit_val < curr_val:
+            limit_default = _format_comparison_value(limit_val, unit, default_dec)
+            if saved_default == curr_default or curr_default == limit_default:
+                saved_str = _format_comparison_value(saved_val, unit, precise_dec, precise=True)
+                curr_str = _format_comparison_value(curr_val, unit, precise_dec, precise=True)
+                limit_str = _format_comparison_value(limit_val, unit, precise_dec, precise=True)
+            else:
+                saved_str, curr_str, limit_str = saved_default, curr_default, limit_default
+            crossings.append(f"{label}: {saved_str} → {curr_str} (crossed max {limit_str})")
+        elif saved_default != curr_default:
+            ordinary.append(f"{label}: {saved_default} → {curr_default}")
+
+    return crossings + ordinary
+
+
 def _is_finite_number(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
 
@@ -1169,6 +1242,7 @@ def save_round(
         "holes": holes,
         "finish_by": finish_by_label,
         "preferences": merged_prefs,
+        "baseline_metrics": dict(chosen["metrics"]),
         "saved_at": saved_at,
     }
     target_path = saved_round_path if saved_round_path is not None else DEFAULT_SAVED_ROUND_PATH
@@ -1337,6 +1411,16 @@ def load_saved_round(
             f"Saved round end_time ({data['end_time']}) exceeds the saved cutoff ({cutoff_minutes // 60:02d}:{cutoff_minutes % 60:02d})."
         )
 
+    baseline_metrics = data.get("baseline_metrics")
+    if baseline_metrics is not None:
+        if not isinstance(baseline_metrics, dict):
+            raise ValueError("Saved round 'baseline_metrics' must be a JSON object or null.")
+        for key in _BASELINE_METRIC_KEYS:
+            if key not in baseline_metrics or not _is_finite_number(baseline_metrics[key]):
+                raise ValueError(
+                    f"Saved round baseline_metrics.{key} must be a finite number."
+                )
+
     return data, resolved
 
 
@@ -1361,6 +1445,9 @@ def recheck_saved_round(
             "error": str(exc),
         }
 
+    baseline_metrics = saved.get("baseline_metrics")
+    has_baseline = baseline_metrics is not None
+
     active_fetch = fetch_fn if fetch_fn is not None else fetch_forecast
     target_date = saved["date"]
     try:
@@ -1376,6 +1463,8 @@ def recheck_saved_round(
             "end_time": saved["end_time"],
             "holes": saved["holes"],
             "finish_by": saved["finish_by"],
+            "has_baseline": has_baseline,
+            "changes": [],
             "error": str(exc),
         }
 
@@ -1391,6 +1480,8 @@ def recheck_saved_round(
             "end_time": saved["end_time"],
             "holes": saved["holes"],
             "finish_by": saved["finish_by"],
+            "has_baseline": has_baseline,
+            "changes": [],
             "reasons": [f"No forecast hours available for {target_date}."],
         }
 
@@ -1410,8 +1501,20 @@ def recheck_saved_round(
             "end_time": evaluated["end_time"],
             "holes": saved["holes"],
             "finish_by": saved["finish_by"],
+            "has_baseline": has_baseline,
+            "changes": [],
             "reasons": evaluated["reasons"],
         }
+
+    changes = (
+        summarize_saved_round_changes(
+            baseline_metrics,
+            evaluated["metrics"],
+            saved["preferences"],
+        )
+        if has_baseline
+        else []
+    )
 
     if evaluated["qualified"]:
         return {
@@ -1426,6 +1529,8 @@ def recheck_saved_round(
             "finish_by": saved["finish_by"],
             "metrics": evaluated["metrics"],
             "reasons": evaluated["reasons"],
+            "has_baseline": has_baseline,
+            "changes": changes,
         }
 
     return {
@@ -1440,6 +1545,8 @@ def recheck_saved_round(
         "finish_by": saved["finish_by"],
         "metrics": evaluated["metrics"],
         "reasons": evaluated["reasons"],
+        "has_baseline": has_baseline,
+        "changes": changes,
     }
 
 

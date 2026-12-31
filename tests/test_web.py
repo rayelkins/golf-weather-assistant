@@ -1270,6 +1270,56 @@ class SavedRoundEndpointTests(unittest.TestCase):
         self.assertIn("createBookingLink(r.booking_url)", js)
         self.assertIn("createBookingLink(item.url)", js)
 
+    def test_recheck_endpoint_returns_baseline_changes_and_rejects_client_baseline(self) -> None:
+        client = self._make_client(lambda *a, **kw: _make_hourly(self.date))
+        rejected = client.post(
+            "/api/saved-round",
+            json={
+                "course_id": "torrey-pines-south",
+                "date": self.date,
+                "holes": 9,
+                "start_time": "10:00",
+                "baseline_metrics": {"avg_wind_mph": 1.0},
+            },
+        )
+        self.assertEqual(rejected.status_code, 422)
+
+        self.assertEqual(
+            client.post(
+                "/api/saved-round",
+                json={
+                    "course_id": "torrey-pines-south",
+                    "date": self.date,
+                    "holes": 9,
+                    "start_time": "10:00",
+                },
+            ).status_code,
+            200,
+        )
+        original_bytes = self.saved_round_path.read_bytes()
+
+        # Threshold crossing on wind + rain probability.
+        client_cross = self._make_client(
+            lambda *a, **kw: _make_hourly(self.date, wind_mph=15.0, precip_prob=40.0)
+        )
+        r_cross = client_cross.post("/api/saved-round/recheck")
+        self.assertEqual(r_cross.status_code, 200)
+        body = r_cross.json()
+        self.assertEqual(body["status"], "no_longer_qualifies")
+        self.assertTrue(body["has_baseline"])
+        self.assertTrue(any("crossed max" in line for line in body["changes"]))
+        self.assertEqual(self.saved_round_path.read_bytes(), original_bytes)
+
+        # Incomplete forecast returns no deltas.
+        client_inc = self._make_client(
+            lambda *a, **kw: [h for h in _make_hourly(self.date) if h["time"] != f"{self.date}T12:00"]
+        )
+        r_inc = client_inc.post("/api/saved-round/recheck")
+        self.assertEqual(r_inc.status_code, 200)
+        self.assertEqual(r_inc.json()["status"], "forecast_incomplete")
+        self.assertEqual(r_inc.json()["changes"], [])
+        self.assertEqual(self.saved_round_path.read_bytes(), original_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()
