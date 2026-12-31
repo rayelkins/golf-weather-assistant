@@ -6,12 +6,12 @@ Ranks public golf courses in San Diego County—plus Pebble Beach Golf Links, TP
 
 - **Single-course forecasts** (`get_golf_weather`): finds the best weather window for a named course (or alias) on a target date.
 - **Up to three-course comparisons** (`compare_golf_weather`): resolves the date once in `America/Los_Angeles`, deduplicates aliases by canonical course ID, rejects more than 3 unique courses before fetching, and orders results deterministically in Python—never in the model.
-- **Custom round duration & finish-by cutoff**: defaults to 4 hours (`07:00`–`18:00`), with optional `round_hours` (1–12 whole hours) and `finish_by` (whole-hour cutoffs like `"4 p.m."` or `"16:00"`), applied consistently in both tools.
+- **9-hole & 18-hole planning & finish-by cutoff**: defaults to 18 holes (estimated 4 hours, `07:00`–`18:00`), with optional `holes` (`9` for an estimated 2-hour round or `18` for an estimated 4-hour round) and same-day San Diego local `finish_by` cutoffs (minute-precision forms like `"4 p.m."`, `"4:30 PM"`, or `"16:00"`). Ambiguous or invalid values (such as `"by 4"`, `"16"`, or `"before dark"`) are rejected before any forecast request. Applied consistently in both tools.
 - **Explicit weather thresholds & fallbacks**:
   - Default round limits: `0.0 in` precipitation (with precipitation aligned to the preceding hour `(T-1h, T]`), `<= 20%` rain probability, `<= 15 mph` average sustained wind, and `<= 22 mph` peak gusts.
   - Strict ranking order shared by single-course and comparison flows (`window_rank_key`): total precipitation, max precipitation probability, peak wind gusts, average wind, average cloud cover, then earliest start time.
   - Qualifying windows always beat fallbacks. Exact ties are reported explicitly instead of picking a winner. Unqualified fallbacks are labeled clearly; trace rain (`<0.01 in`) is never rounded to `0.00 in`.
-  - Unresolved courses, forecast failures, and insufficient data are reported separately rather than ranked as bad weather.
+  - Schedule conflicts (no hourly tee-off window fits the estimated duration and cutoff), unresolved courses, forecast failures, and insufficient data are reported separately rather than ranked as bad weather or weather fallbacks.
   - Recommendations are scoped strictly to successfully checked courses and never imply tee times are available to book.
 - **Minimal, local-first boundaries**:
   - Only two read-only runtime tools are exposed: `get_golf_weather` and `compare_golf_weather` (no browser, shell, or generic URL-fetch tools).
@@ -66,16 +66,16 @@ Compare up to three courses on the same date:
 python agent.py "Compare Torrey Pines South, Willowbrook, and Balboa Park for this Saturday. Where is the weather best for an 18-hole round?"
 ```
 
-Specify a custom round duration and finish-by cutoff:
+Specify 9-hole or 18-hole planning and a finish-by cutoff:
 
 ```bash
-python agent.py "Compare Willowbrook and Balboa Park for a two-hour round Saturday, finishing by 4 p.m."
+python agent.py "Compare Willowbrook and Balboa Park for nine holes this Saturday. I need to finish by 4 p.m."
 ```
 
 Pass `--debug` to print raw tool inputs and outputs to stderr so you can verify tool calls against the final answer:
 
 ```bash
-python agent.py --debug "Compare Willowbrook and Balboa Park for a two-hour round Saturday, finishing by 4 p.m."
+python agent.py --debug "Compare Willowbrook and Balboa Park for nine holes this Saturday. I need to finish by 4 p.m."
 ```
 
 Supported date formats (resolved in `America/Los_Angeles`): `YYYY-MM-DD`, `today`, `tomorrow`, `<weekday>`, and `this <weekday>`. Ambiguous phrases like `next Saturday` prompt for an explicit `YYYY-MM-DD` date.
@@ -86,7 +86,7 @@ Customize the course catalog by editing `courses.json` (currently 73 courses: 70
 
 ## Tests
 
-Run offline unit tests (no network calls, 31 tests):
+Run offline unit tests (no network calls, 33 tests):
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
