@@ -7,6 +7,10 @@
     selectedIds: new Set(),
     maxCourses: 3,
     favorites: { configured: false, course_ids: [], error: null },
+    favoritesEditorOpen: false,
+    favoritesDraftIds: new Set(),
+    favoritesBusy: false,
+    favoritesEditError: "",
     busy: false,
     askBusy: false,
     savedBusy: false,
@@ -28,6 +32,15 @@
   const manualSectionEl = document.getElementById("manual-courses-section");
   const favoritesNoticeEl = document.getElementById("favorites-notice");
   const favoritesSummaryEl = document.getElementById("favorites-summary");
+  const favoritesControlsEl = document.getElementById("favorites-controls");
+  const manageFavoritesBtn = document.getElementById("manage-favorites-btn");
+  const favoritesEditorEl = document.getElementById("favorites-editor");
+  const favoritesFilterEl = document.getElementById("favorites-filter");
+  const favoritesDraftCountEl = document.getElementById("favorites-draft-count");
+  const favoritesCourseListEl = document.getElementById("favorites-course-list");
+  const favoritesEditErrorEl = document.getElementById("favorites-edit-error");
+  const favoritesSaveBtn = document.getElementById("favorites-save-btn");
+  const favoritesCancelBtn = document.getElementById("favorites-cancel-btn");
   const roundDateEl = document.getElementById("round-date");
   const finishByEl = document.getElementById("finish-by");
   const formErrorEl = document.getElementById("form-error");
@@ -115,15 +128,177 @@
     submitBtn.textContent = state.selectedIds.size > 1 ? "Compare weather" : "Check weather";
   }
 
+  function syncSubmitButtonState() {
+    if (state.busy) {
+      submitBtn.disabled = true;
+      return;
+    }
+    const editingFavorites = getSelectionMode() === "favorites" && state.favoritesEditorOpen;
+    submitBtn.disabled = editingFavorites;
+    updateSubmitLabel();
+  }
+
   function updateSelectionCount() {
     selectionCountEl.textContent = `${state.selectedIds.size} / ${state.maxCourses} selected`;
-    updateSubmitLabel();
+    syncSubmitButtonState();
+  }
+
+  function showFavoritesEditError(message) {
+    state.favoritesEditError = message || "";
+    if (!state.favoritesEditError) {
+      favoritesEditErrorEl.hidden = true;
+      favoritesEditErrorEl.textContent = "";
+      return;
+    }
+    favoritesEditErrorEl.hidden = false;
+    favoritesEditErrorEl.textContent = state.favoritesEditError;
+  }
+
+  function updateFavoritesDraftCount() {
+    favoritesDraftCountEl.textContent = `${state.favoritesDraftIds.size} / ${state.maxCourses} selected`;
+  }
+
+  function syncFavoritesEditorButtons() {
+    const emptyDraft = state.favoritesEditorOpen && state.favoritesDraftIds.size === 0;
+    favoritesSaveBtn.disabled = state.favoritesBusy || emptyDraft;
+    favoritesCancelBtn.disabled = state.favoritesBusy;
+    manageFavoritesBtn.disabled = state.favoritesBusy;
+    favoritesSaveBtn.textContent = state.favoritesBusy ? "Saving..." : "Save favorites";
+    if (emptyDraft) {
+      showFavoritesEditError("Choose 1–3 courses.");
+    } else if (state.favoritesEditError === "Choose 1–3 courses.") {
+      showFavoritesEditError("");
+    }
+  }
+
+  function renderFavoritesCourseList() {
+    const query = favoritesFilterEl.value.trim().toLowerCase();
+    clearNode(favoritesCourseListEl);
+
+    const filtered = state.courses.filter((course) => {
+      if (!query) return true;
+      return (
+        course.name.toLowerCase().includes(query) ||
+        course.location.toLowerCase().includes(query) ||
+        course.id.toLowerCase().includes(query)
+      );
+    });
+
+    if (filtered.length === 0) {
+      favoritesCourseListEl.appendChild(el("p", "muted", "No courses match that filter."));
+      return;
+    }
+
+    for (const course of filtered) {
+      const label = el("label", "course-item");
+      const checkbox = el("input");
+      checkbox.type = "checkbox";
+      checkbox.value = course.id;
+      checkbox.checked = state.favoritesDraftIds.has(course.id);
+      checkbox.disabled =
+        state.favoritesBusy ||
+        (!checkbox.checked && state.favoritesDraftIds.size >= state.maxCourses);
+
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) {
+          if (state.favoritesDraftIds.size >= state.maxCourses) {
+            checkbox.checked = false;
+            return;
+          }
+          state.favoritesDraftIds.add(course.id);
+        } else {
+          state.favoritesDraftIds.delete(course.id);
+        }
+        showFavoritesEditError("");
+        updateFavoritesDraftCount();
+        syncFavoritesEditorButtons();
+        renderFavoritesCourseList();
+      });
+
+      const textWrap = el("span");
+      textWrap.appendChild(el("span", "course-item-name", course.name));
+      textWrap.appendChild(el("span", "course-item-meta", course.location));
+
+      label.appendChild(checkbox);
+      label.appendChild(textWrap);
+      favoritesCourseListEl.appendChild(label);
+    }
+  }
+
+  function openFavoritesEditor() {
+    state.favoritesDraftIds = new Set(
+      state.favorites.configured && Array.isArray(state.favorites.course_ids)
+        ? state.favorites.course_ids.filter((id) => state.coursesById.has(id))
+        : []
+    );
+    state.favoritesEditorOpen = true;
+    favoritesFilterEl.value = "";
+    showFavoritesEditError("");
+    updateFavoritesDraftCount();
+    renderFavoritesCourseList();
+    renderFavoritesState();
+  }
+
+  function closeFavoritesEditor() {
+    state.favoritesEditorOpen = false;
+    state.favoritesDraftIds = new Set();
+    showFavoritesEditError("");
+    renderFavoritesState();
+  }
+
+  async function onSaveFavorites() {
+    if (state.favoritesBusy) return;
+    if (state.favoritesDraftIds.size === 0 || state.favoritesDraftIds.size > state.maxCourses) {
+      showFavoritesEditError("Choose 1–3 courses.");
+      return;
+    }
+
+    state.favoritesBusy = true;
+    showFavoritesEditError("");
+    syncFavoritesEditorButtons();
+    renderFavoritesCourseList();
+    try {
+      const resp = await fetch("/api/favorites", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          course_ids: Array.from(state.favoritesDraftIds),
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showFavoritesEditError(
+          data.error || "Could not save favorites. Your previous favorites were kept."
+        );
+        return;
+      }
+      state.favorites = {
+        configured: Boolean(data.configured),
+        course_ids: Array.isArray(data.course_ids) ? data.course_ids : [],
+        error: null,
+      };
+      showFormError("");
+      closeFavoritesEditor();
+    } catch {
+      showFavoritesEditError(
+        "Unable to reach the local server. Your previous favorites were kept."
+      );
+    } finally {
+      state.favoritesBusy = false;
+      syncFavoritesEditorButtons();
+      if (state.favoritesEditorOpen) {
+        renderFavoritesCourseList();
+      }
+    }
   }
 
   function renderFavoritesState() {
     const mode = getSelectionMode();
     if (mode === "favorites") {
       manualSectionEl.hidden = true;
+      favoritesControlsEl.hidden = false;
+      favoritesEditorEl.hidden = !state.favoritesEditorOpen;
+      manageFavoritesBtn.hidden = state.favoritesEditorOpen;
       if (state.favorites.configured && state.favorites.course_ids.length > 0) {
         favoritesNoticeEl.hidden = true;
         favoritesSummaryEl.hidden = false;
@@ -140,14 +315,16 @@
         favoritesNoticeEl.hidden = false;
         favoritesNoticeEl.textContent =
           state.favorites.error ||
-          "No favorites configured yet. Switch to Select courses to pick manually.";
+          "No favorites configured yet. Use Manage favorites below, or switch to Select courses.";
       }
+      syncFavoritesEditorButtons();
     } else {
       manualSectionEl.hidden = false;
       favoritesSummaryEl.hidden = true;
       favoritesNoticeEl.hidden = true;
+      favoritesControlsEl.hidden = true;
     }
-    updateSubmitLabel();
+    syncSubmitButtonState();
   }
 
   function renderCourseList() {
@@ -889,15 +1066,15 @@
 
   function setLoading(loading) {
     state.busy = loading;
-    submitBtn.disabled = loading;
     if (loading) {
+      submitBtn.disabled = true;
       submitBtn.textContent = "Checking forecast...";
       state.hasScorecard = false;
       setStaleNote(false);
       clearNode(resultsContentEl);
       resultsContentEl.appendChild(el("p", "muted", "Checking forecast..."));
     } else {
-      updateSubmitLabel();
+      syncSubmitButtonState();
     }
   }
 
@@ -961,6 +1138,10 @@
 
     if (mode === "courses" && state.selectedIds.size === 0) {
       showFormError("Select 1 to 3 courses, or choose My favorites.");
+      return;
+    }
+
+    if (mode === "favorites" && state.favoritesEditorOpen) {
       return;
     }
 
@@ -1057,6 +1238,10 @@
   }
 
   courseFilterEl.addEventListener("input", renderCourseList);
+  favoritesFilterEl.addEventListener("input", renderFavoritesCourseList);
+  manageFavoritesBtn.addEventListener("click", openFavoritesEditor);
+  favoritesSaveBtn.addEventListener("click", onSaveFavorites);
+  favoritesCancelBtn.addEventListener("click", closeFavoritesEditor);
   form.addEventListener("submit", onSubmit);
   askForm.addEventListener("submit", onAskSubmit);
 

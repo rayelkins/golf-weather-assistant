@@ -359,6 +359,48 @@ def _is_favorites_token(value: Any) -> bool:
     return isinstance(value, str) and value.strip().lower() == "favorites"
 
 
+def _validate_favorite_ids(
+    data: Any,
+    catalog: list[dict[str, Any]],
+    *,
+    source: str,
+) -> list[dict[str, Any]]:
+    """Validate 1-3 distinct canonical course IDs and return matching catalog records."""
+    format_hint = (
+        f"Provide a JSON list of 1 to {MAX_COMPARISON_COURSES} distinct "
+        "canonical course IDs from courses.json (for example: [\"<course-id-1>\", \"<course-id-2>\"])."
+    )
+    if not isinstance(data, list) or not data:
+        raise ValueError(f"{source} must be a non-empty JSON list. {format_hint}")
+
+    if len(data) > MAX_COMPARISON_COURSES:
+        raise ValueError(
+            f"{source} has {len(data)} entries; at most {MAX_COMPARISON_COURSES} "
+            "distinct canonical course IDs are allowed. Remove extra entries instead of truncating."
+        )
+
+    catalog_by_id = {course["id"]: course for course in catalog if isinstance(course.get("id"), str)}
+    resolved: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, entry in enumerate(data):
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError(
+                f"Invalid entry at index {idx} in {source}: expected a non-empty canonical course ID string."
+            )
+        if entry != entry.strip() or entry not in catalog_by_id:
+            raise ValueError(
+                f"Unknown course ID {entry!r} in {source}. "
+                "Use exact canonical 'id' values from courses.json (not display names or aliases)."
+            )
+        if entry in seen_ids:
+            raise ValueError(
+                f"Duplicate course ID {entry!r} in {source}. Favorites must contain distinct course IDs."
+            )
+        seen_ids.add(entry)
+        resolved.append(catalog_by_id[entry])
+    return resolved
+
+
 def load_favorites(path: Path, catalog: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Load and strictly validate 1-3 distinct canonical course IDs from favorites.json."""
     format_hint = (
@@ -377,34 +419,21 @@ def load_favorites(path: Path, catalog: list[dict[str, Any]]) -> list[dict[str, 
     except json.JSONDecodeError as exc:
         raise ValueError(f"Invalid JSON in favorites file {path}: {exc.msg}. {format_hint}") from exc
 
-    if not isinstance(data, list) or not data:
-        raise ValueError(f"Favorites file {path} must be a non-empty JSON list. {format_hint}")
+    return _validate_favorite_ids(data, catalog, source=f"Favorites file {path}")
 
-    if len(data) > MAX_COMPARISON_COURSES:
-        raise ValueError(
-            f"Favorites file {path} has {len(data)} entries; at most {MAX_COMPARISON_COURSES} "
-            "distinct canonical course IDs are allowed. Remove extra entries instead of truncating."
-        )
 
-    catalog_by_id = {course["id"]: course for course in catalog if isinstance(course.get("id"), str)}
-    resolved: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    for idx, entry in enumerate(data):
-        if not isinstance(entry, str) or not entry.strip():
-            raise ValueError(
-                f"Invalid entry at index {idx} in {path}: expected a non-empty canonical course ID string."
-            )
-        if entry != entry.strip() or entry not in catalog_by_id:
-            raise ValueError(
-                f"Unknown course ID {entry!r} in {path}. "
-                "Use exact canonical 'id' values from courses.json (not display names or aliases)."
-            )
-        if entry in seen_ids:
-            raise ValueError(
-                f"Duplicate course ID {entry!r} in {path}. Favorites must contain distinct course IDs."
-            )
-        seen_ids.add(entry)
-        resolved.append(catalog_by_id[entry])
+def save_favorites(
+    course_ids: list[str],
+    path: Path,
+    catalog: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Validate and atomically save 1-3 distinct canonical course IDs to favorites.json."""
+    resolved = _validate_favorite_ids(course_ids, catalog, source="Favorites list")
+    canonical_ids = [course["id"] for course in resolved]
+    try:
+        _atomic_write_json(path, canonical_ids)
+    except OSError as exc:
+        raise OSError(f"Could not write favorites file at {path}: {exc}") from exc
     return resolved
 
 
@@ -1136,7 +1165,7 @@ def _parse_start_time_hhmm(start_time: str) -> tuple[int, int]:
     return hour, minute
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_write_json(path: Path, payload: dict[str, Any] | list[Any]) -> None:
     """Write JSON atomically in the target directory so failures preserve existing files."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: str | None = None

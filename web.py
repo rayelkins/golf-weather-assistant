@@ -35,6 +35,7 @@ from agent import (
     run_agent_request,
     run_course_comparison,
     run_single_course_forecast,
+    save_favorites,
     save_round,
 )
 from ranking import DEFAULT_ROUND_PREFERENCES
@@ -49,6 +50,7 @@ DEFAULT_ASK_TIMEOUT_SECONDS = 90.0
 MAX_PROMPT_LENGTH = 500
 ASK_BUSY_MESSAGE = "The previous request is still running. Wait a moment, or use Check weather."
 SAVED_ROUND_BUSY_MESSAGE = "A save or recheck is already running. Wait a moment and try again."
+FAVORITES_BUSY_MESSAGE = "Favorites are already being saved. Wait a moment and try again."
 
 
 class ForecastRequest(BaseModel):
@@ -69,8 +71,29 @@ class SaveRoundRequest(BaseModel):
     finish_by: str | None = None
 
 
+class FavoritesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    course_ids: list[str]
+
+
 class AskRequest(BaseModel):
     prompt: str
+
+
+def _sanitize_favorites_save_error(message: str) -> str:
+    """Return a user-safe favorites validation error without exposing local paths."""
+    if "non-empty JSON list" in message:
+        return "Choose 1–3 courses."
+    if "at most" in message:
+        return f"Choose 1–3 courses (at most {MAX_COMPARISON_COURSES} distinct canonical course IDs)."
+    if "Duplicate course ID" in message:
+        return "Favorites must contain distinct course IDs. Remove duplicates and try again."
+    if "Unknown course ID" in message:
+        return "Favorites must use exact canonical course IDs from the course catalog."
+    if "Invalid entry" in message:
+        return "Favorites must contain non-empty canonical course IDs."
+    return f"Choose 1–{MAX_COMPARISON_COURSES} distinct canonical course IDs."
 
 
 def _get_favorites_status(
@@ -305,6 +328,7 @@ def create_app(
     # Single-flight guard: held by the Ask worker thread until it actually exits.
     ask_lock = threading.Lock()
     saved_round_lock = threading.Lock()
+    favorites_lock = threading.Lock()
 
     app = FastAPI(title="Golf Weather Assistant", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -352,6 +376,45 @@ def create_app(
                 "favorites": favorites,
             }
         )
+
+    @app.put("/api/favorites")
+    def put_favorites(payload: FavoritesRequest) -> JSONResponse:
+        if not favorites_lock.acquire(blocking=False):
+            return JSONResponse(
+                status_code=409,
+                content={"error": FAVORITES_BUSY_MESSAGE},
+            )
+        try:
+            try:
+                catalog = load_courses(active_courses_path)
+            except (OSError, ValueError):
+                return JSONResponse(
+                    status_code=500,
+                    content={"error": "Could not load the course catalog."},
+                )
+
+            try:
+                resolved = save_favorites(payload.course_ids, active_favorites_path, catalog)
+            except ValueError as exc:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": _sanitize_favorites_save_error(str(exc))},
+                )
+            except OSError:
+                return JSONResponse(
+                    status_code=500,
+                    content={"error": "favorites.json could not be written. Your previous favorites were kept."},
+                )
+
+            return JSONResponse(
+                content={
+                    "configured": True,
+                    "course_ids": [course["id"] for course in resolved],
+                    "error": None,
+                }
+            )
+        finally:
+            favorites_lock.release()
 
     @app.post("/api/forecast")
     def post_forecast(payload: ForecastRequest) -> JSONResponse:

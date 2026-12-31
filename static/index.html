@@ -51,6 +51,30 @@
             </div>
 
             <div id="favorites-summary" class="favorites-summary" hidden></div>
+
+            <div id="favorites-controls" class="favorites-controls" hidden>
+              <button id="manage-favorites-btn" type="button" class="secondary-btn">Manage favorites</button>
+
+              <div id="favorites-editor" class="favorites-editor" hidden>
+                <p class="field-help favorites-editor-help">Draft changes apply to My favorites only when saved. Does not change your manual selection or saved round.</p>
+                <div class="course-search-row">
+                  <label for="favorites-filter" class="sr-only">Filter courses for favorites</label>
+                  <input
+                    id="favorites-filter"
+                    type="search"
+                    placeholder="Filter courses by name or city..."
+                    autocomplete="off"
+                  >
+                  <span id="favorites-draft-count" class="selection-count" aria-live="polite">0 / 3 selected</span>
+                </div>
+                <div id="favorites-course-list" class="course-list" role="group" aria-label="Favorite golf courses"></div>
+                <div id="favorites-edit-error" class="inline-error favorites-edit-error" role="alert" hidden></div>
+                <div class="favorites-editor-actions">
+                  <button id="favorites-save-btn" type="button" class="primary-btn">Save favorites</button>
+                  <button id="favorites-cancel-btn" type="button" class="secondary-btn">Cancel</button>
+                </div>
+              </div>
+            </div>
           </fieldset>
 
           <div class="form-row">

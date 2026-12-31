@@ -1321,5 +1321,154 @@ class SavedRoundEndpointTests(unittest.TestCase):
         self.assertEqual(self.saved_round_path.read_bytes(), original_bytes)
 
 
+class ManageFavoritesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.date = "2026-12-30"
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmpdir.name)
+        self.favorites_path = self.tmp_path / "favorites.json"
+        self.real_catalog = load_courses(agent.DEFAULT_COURSES_PATH)
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def _make_fetch(self, by_id: dict[str, list[dict[str, object]]]):
+        calls: list[str] = []
+
+        def fake_fetch(course, start_date=None, end_date=None, **_kwargs):
+            calls.append(course["id"])
+            return by_id[course["id"]]
+
+        return fake_fetch, calls
+
+    def test_malformed_request_bodies_return_422_and_preserve_file(self) -> None:
+        self.favorites_path.write_text(json.dumps(["the-loma-club"]), encoding="utf-8")
+        original = self.favorites_path.read_bytes()
+        client = TestClient(create_app(favorites_path=self.favorites_path))
+
+        for bad_body in (
+            {},
+            {"course_ids": "the-loma-club"},
+            {"course_ids": [123]},
+            {"course_ids": ["the-loma-club"], "extra": True},
+        ):
+            resp = client.put("/api/favorites", json=bad_body)
+            self.assertEqual(resp.status_code, 422, msg=str(bad_body))
+
+        self.assertEqual(self.favorites_path.read_bytes(), original)
+
+    def test_rule_violations_return_400_and_preserve_previous_file(self) -> None:
+        self.favorites_path.write_text(
+            json.dumps(["mission-bay-golf-course", "the-loma-club"]),
+            encoding="utf-8",
+        )
+        original = self.favorites_path.read_bytes()
+        client = TestClient(create_app(favorites_path=self.favorites_path))
+
+        empty_resp = client.put("/api/favorites", json={"course_ids": []})
+        self.assertEqual(empty_resp.status_code, 400)
+        self.assertEqual(empty_resp.json()["error"], "Choose 1–3 courses.")
+
+        cases = [
+            ["the-loma-club", "the-loma-club"],
+            ["not-a-course"],
+            ["The Loma Club"],
+            [" the-loma-club "],
+            [""],
+            [
+                "balboa-park-golf-course",
+                "balboa-park-9-hole-course",
+                "mission-bay-golf-course",
+                "the-loma-club",
+            ],
+        ]
+        for ids in cases:
+            resp = client.put("/api/favorites", json={"course_ids": ids})
+            self.assertEqual(resp.status_code, 400, msg=str(ids))
+            self.assertNotIn(str(self.tmp_path), resp.text)
+
+        self.assertEqual(self.favorites_path.read_bytes(), original)
+
+    def test_recover_from_missing_and_malformed_file_then_persist_and_forecast(self) -> None:
+        forecasts = {
+            "balboa-park-golf-course": _make_hourly(self.date, wind_mph=5.0, gust_mph=8.0),
+            "torrey-pines-south": _make_hourly(self.date, wind_mph=8.0, gust_mph=12.0),
+            "the-loma-club": _make_hourly(self.date, wind_mph=6.0, gust_mph=9.0),
+        }
+        fake_fetch, calls = self._make_fetch(forecasts)
+
+        # 1. Missing file recovery
+        client_missing = TestClient(create_app(favorites_path=self.favorites_path, fetch_fn=fake_fetch))
+        self.assertFalse(client_missing.get("/api/courses").json()["favorites"]["configured"])
+        save_1 = client_missing.put(
+            "/api/favorites",
+            json={"course_ids": ["the-loma-club"]},
+        )
+        self.assertEqual(save_1.status_code, 200)
+        self.assertEqual(
+            save_1.json(),
+            {"configured": True, "course_ids": ["the-loma-club"], "error": None},
+        )
+        self.assertEqual(json.loads(self.favorites_path.read_text(encoding="utf-8")), ["the-loma-club"])
+
+        # 2. Malformed file recovery
+        self.favorites_path.write_text("{broken json", encoding="utf-8")
+        client_bad = TestClient(create_app(favorites_path=self.favorites_path, fetch_fn=fake_fetch))
+        self.assertFalse(client_bad.get("/api/courses").json()["favorites"]["configured"])
+        new_ids = ["balboa-park-golf-course", "torrey-pines-south"]
+        save_2 = client_bad.put("/api/favorites", json={"course_ids": new_ids})
+        self.assertEqual(save_2.status_code, 200)
+        self.assertEqual(save_2.json()["course_ids"], new_ids)
+
+        # 3. Reload persistence (fresh app + CLI load_favorites)
+        fresh_client = TestClient(create_app(favorites_path=self.favorites_path, fetch_fn=fake_fetch))
+        fav_state = fresh_client.get("/api/courses").json()["favorites"]
+        self.assertTrue(fav_state["configured"])
+        self.assertEqual(fav_state["course_ids"], new_ids)
+        cli_loaded = [c["id"] for c in agent.load_favorites(self.favorites_path, self.real_catalog)]
+        self.assertEqual(cli_loaded, new_ids)
+
+        # 4. My favorites forecast uses exactly the newly saved IDs
+        calls.clear()
+        fc_resp = fresh_client.post(
+            "/api/forecast",
+            json={"mode": "favorites", "date": self.date, "holes": 9, "finish_by": "16:00"},
+        )
+        self.assertEqual(fc_resp.status_code, 200)
+        body = fc_resp.json()
+        self.assertTrue(body["is_favorites"])
+        self.assertEqual(set(calls), set(new_ids))
+        self.assertEqual(
+            {entry["course_id"] for entry in body["ranked_courses"]},
+            set(new_ids),
+        )
+
+    def test_failed_atomic_write_preserves_previous_file_and_hides_paths(self) -> None:
+        self.favorites_path.write_text(json.dumps(["mission-bay-golf-course"]), encoding="utf-8")
+        original = self.favorites_path.read_bytes()
+        client = TestClient(create_app(favorites_path=self.favorites_path))
+
+        with patch("agent.os.replace", side_effect=OSError("disk full")):
+            resp = client.put("/api/favorites", json={"course_ids": ["the-loma-club"]})
+
+        self.assertEqual(resp.status_code, 500)
+        self.assertNotIn(str(self.tmp_path), resp.text)
+        self.assertIn("previous favorites were kept", resp.json()["error"])
+        self.assertEqual(self.favorites_path.read_bytes(), original)
+
+    def test_manage_favorites_ui_markup_and_js_guards(self) -> None:
+        client = TestClient(create_app(favorites_path=self.favorites_path))
+        html = client.get("/").text
+        js = client.get("/static/app.js").text
+        self.assertIn('id="manage-favorites-btn"', html)
+        self.assertIn('id="favorites-editor"', html)
+        self.assertIn("Save favorites", html)
+        self.assertIn("Cancel", html)
+        self.assertIn("/api/favorites", js)
+        self.assertIn("Choose 1–3 courses.", js)
+        self.assertIn("favoritesEditorOpen", js)
+        self.assertIn("favoritesDraftIds", js)
+
+
 if __name__ == "__main__":
     unittest.main()
