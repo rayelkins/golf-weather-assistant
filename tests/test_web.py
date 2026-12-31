@@ -1216,6 +1216,8 @@ class SavedRoundEndpointTests(unittest.TestCase):
         self.assertIn("onClearSavedRound", js)
         self.assertIn('fetch("/api/saved-round", { method: "DELETE" })', js)
         self.assertIn("Clear your saved round?", js)
+        self.assertIn("canClearSavedRoundFile", js)
+        self.assertIn("Clear the unreadable saved_round.json file?", js)
 
     def _write_fixed_catalog(self) -> Path:
         catalog_path = self.tmp_path / "courses.json"

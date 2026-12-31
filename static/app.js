@@ -641,6 +641,22 @@
     }
   }
 
+  function canClearSavedRoundFile() {
+    return Boolean(
+      state.savedRoundError && state.savedRoundError.startsWith("saved_round.json")
+    );
+  }
+
+  function createClearSavedButton() {
+    const clearBtn = el("button", "secondary-btn", "Clear saved round");
+    clearBtn.type = "button";
+    clearBtn.id = "clear-saved-btn";
+    clearBtn.style.marginTop = "0.5rem";
+    clearBtn.style.marginRight = "0.75rem";
+    clearBtn.addEventListener("click", onClearSavedRound);
+    return clearBtn;
+  }
+
   function renderSavedRoundPanel() {
     clearNode(savedRoundContentEl);
     if (state.savedRoundError) {
@@ -652,6 +668,9 @@
       savedRoundContentEl.appendChild(
         el("p", "muted", "No saved round yet. Check a course and save a qualifying window to recheck it later.")
       );
+      if (canClearSavedRoundFile()) {
+        savedRoundContentEl.appendChild(createClearSavedButton());
+      }
       syncSavedActionButtons();
       return;
     }
@@ -665,13 +684,7 @@
     recheckBtn.style.marginRight = "0.75rem";
     recheckBtn.addEventListener("click", onRecheckSavedRound);
     savedRoundContentEl.appendChild(recheckBtn);
-    const clearBtn = el("button", "secondary-btn", "Clear saved round");
-    clearBtn.type = "button";
-    clearBtn.id = "clear-saved-btn";
-    clearBtn.style.marginTop = "0.5rem";
-    clearBtn.style.marginRight = "0.75rem";
-    clearBtn.addEventListener("click", onClearSavedRound);
-    savedRoundContentEl.appendChild(clearBtn);
+    savedRoundContentEl.appendChild(createClearSavedButton());
     const bookingLink = createBookingLink(r.booking_url);
     if (bookingLink) {
       savedRoundContentEl.appendChild(bookingLink);
@@ -845,9 +858,11 @@
   }
 
   async function onClearSavedRound() {
-    if (state.savedBusy || !state.savedRound) return;
-    const currentDesc = formatSavedRoundSummary(state.savedRound);
-    const confirmed = window.confirm(`Clear your saved round?\n\n${currentDesc}`);
+    if (state.savedBusy || (!state.savedRound && !canClearSavedRoundFile())) return;
+    const promptMsg = state.savedRound
+      ? `Clear your saved round?\n\n${formatSavedRoundSummary(state.savedRound)}`
+      : "Clear the unreadable saved_round.json file?";
+    const confirmed = window.confirm(promptMsg);
     if (!confirmed) return;
 
     state.savedBusy = true;
