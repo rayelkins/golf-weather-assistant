@@ -27,7 +27,8 @@
     "latitude": 33.6402,
     "longitude": -111.9079,
     "timezone": "America/Phoenix",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://tpcscottsdale.ezlinksgolf.com/index.html#/preSearch"
   },
   {
     "id": "bandon-dunes",
@@ -41,7 +42,8 @@
     "latitude": 43.1882,
     "longitude": -124.3905,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://bandondunesgolf.com/bandon-dunes-reservations/"
   },
   {
     "id": "balboa-park-golf-course",
@@ -54,7 +56,8 @@
     "latitude": 32.7257622,
     "longitude": -117.137457,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://foreupsoftware.com/index.php/booking/19348/1470#/teetimes"
   },
   {
     "id": "balboa-park-9-hole-course",
@@ -80,7 +83,8 @@
     "latitude": 32.7511787,
     "longitude": -117.0833521,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://colina-park-golf-course.book.teeitup.com/"
   },
   {
     "id": "mission-bay-golf-course",
@@ -105,7 +109,8 @@
     "latitude": 32.8013932,
     "longitude": -117.0370968,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://mission-trails-golf-course.book.teeitup.com/"
   },
   {
     "id": "oaks-north-golf-course",
@@ -117,7 +122,8 @@
     "latitude": 33.033798,
     "longitude": -117.056621,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://jcgpub3.cps.golf/onlineresweb/search-teetime"
   },
   {
     "id": "rancho-bernardo-inn-golf-course",
@@ -130,7 +136,8 @@
     "latitude": 33.0314554,
     "longitude": -117.0669235,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.jcgolf.com/rbi-public-players-tee-times"
   },
   {
     "id": "riverwalk-golf-club",
@@ -142,7 +149,8 @@
     "latitude": 32.7647675,
     "longitude": -117.1748871,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://riverwalkcoursepp.ezlinksgolf.com/index.html#/search"
   },
   {
     "id": "tecolote-canyon-golf-course",
@@ -183,7 +191,8 @@
     "latitude": 32.9046735,
     "longitude": -117.2446167,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://foreupsoftware.com/index.php/booking/19347/1468#/teetimes"
   },
   {
     "id": "torrey-pines-south",
@@ -200,7 +209,8 @@
     "latitude": 32.9036,
     "longitude": -117.245,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://foreupsoftware.com/index.php/booking/19347/1487#/teetimes"
   },
   {
     "id": "arrowood-golf-course",
@@ -212,7 +222,8 @@
     "latitude": 33.2731854,
     "longitude": -117.2875979,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://arrowoodgolf.com/book/"
   },
   {
     "id": "aviara-golf-club",
@@ -224,7 +235,8 @@
     "latitude": 33.0931035,
     "longitude": -117.2852893,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://aviara.ezlinksgolf.com/index.html#/search"
   },
   {
     "id": "emerald-isle-golf-course",
@@ -236,7 +248,8 @@
     "latitude": 33.2151069,
     "longitude": -117.3315353,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://fox.tenfore.golf/emeraldislegc"
   },
   {
     "id": "encinitas-ranch-golf-course",
@@ -248,7 +261,8 @@
     "latitude": 33.068519,
     "longitude": -117.276725,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.encinitasranchgolf.com/public-player-tee-times"
   },
   {
     "id": "goat-hill-park",
@@ -260,7 +274,8 @@
     "latitude": 33.197464,
     "longitude": -117.3594167,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://foreupsoftware.com/index.php/booking/20906#/teetimes"
   },
   {
     "id": "lomas-santa-fe-executive-golf-course",
@@ -272,7 +287,8 @@
     "latitude": 32.999745,
     "longitude": -117.239398,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://lomas-santa-fe-executive-golf-course.book.teeitup.com/"
   },
   {
     "id": "oceanside-golf-course",
@@ -284,7 +300,8 @@
     "latitude": 33.2531378,
     "longitude": -117.3211917,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://foreupsoftware.com/index.php/booking/index/19162/1202#/teetimes"
   },
   {
     "id": "rancho-carlsbad-golf-course",
@@ -296,7 +313,8 @@
     "latitude": 33.1480415,
     "longitude": -117.2868231,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://ranchocarlsbadgolf.com/tee-time/"
   },
   {
     "id": "the-crossings-at-carlsbad",
@@ -308,7 +326,8 @@
     "latitude": 33.128682,
     "longitude": -117.305711,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://jcgpub29.cps.golf/onlineresweb/search-teetime"
   },
   {
     "id": "boulder-oaks-golf-club",
@@ -320,7 +339,8 @@
     "latitude": 33.2135895,
     "longitude": -117.1082549,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.chronogolf.com/club/boulder-oaks-golf-club"
   },
   {
     "id": "dos-osos-golf-club",
@@ -334,7 +354,8 @@
     "latitude": 33.1161684,
     "longitude": -117.0081963,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://jcgpub37.cps.golf/"
   },
   {
     "id": "the-executive-at-lakehouse",
@@ -348,7 +369,8 @@
     "latitude": 33.1210525,
     "longitude": -117.2161468,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://book.onagilysys.com/onecart/golf/courses/2500/thelakehouseresort?id=620"
   },
   {
     "id": "the-golf-club-of-california",
@@ -360,7 +382,8 @@
     "latitude": 33.3200807,
     "longitude": -117.1998387,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.thegolfclubofcalifornia.com/teetimes"
   },
   {
     "id": "the-links-at-lakehouse",
@@ -373,7 +396,8 @@
     "latitude": 33.1243287,
     "longitude": -117.2032521,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://book.onagilysys.com/onecart/golf/courses/2500/thelakehouseresort?id=619"
   },
   {
     "id": "maderas-golf-club",
@@ -385,7 +409,8 @@
     "latitude": 33.0356661,
     "longitude": -117.024131,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://maderasnrbest.ezlinksgolf.com/"
   },
   {
     "id": "mt-woodson-golf-club",
@@ -398,7 +423,8 @@
     "latitude": 33.0143403,
     "longitude": -116.9559864,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://mtwoodson.ezlinksgolf.com/"
   },
   {
     "id": "native-oaks-golf-club",
@@ -411,7 +437,8 @@
     "latitude": 33.2080876,
     "longitude": -117.0267581,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://golfwithaccess.com/course/native-oaks-golf-club/reserve-tee-time"
   },
   {
     "id": "pala-mesa-resort-golf-course",
@@ -423,7 +450,8 @@
     "latitude": 33.3561936,
     "longitude": -117.1603734,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://pala-mesa-resort.book.teeitup.com/?course=1301"
   },
   {
     "id": "reidy-creek-golf-course",
@@ -435,7 +463,8 @@
     "latitude": 33.166049,
     "longitude": -117.090604,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://reidycreek.totaleintegrated.net/web/tee-times"
   },
   {
     "id": "san-vicente-golf-resort",
@@ -447,7 +476,8 @@
     "latitude": 33.0022215,
     "longitude": -116.8058419,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.sanvicenteresort.com/teetimes"
   },
   {
     "id": "the-vineyard-at-escondido",
@@ -460,7 +490,8 @@
     "latitude": 33.0722212,
     "longitude": -117.0535862,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://the-vineyard-at-escondido.book.teeitup.com/"
   },
   {
     "id": "the-welk-fountains-course",
@@ -473,7 +504,8 @@
     "latitude": 33.2312436,
     "longitude": -117.1416723,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://jcgpub21.cps.golf/onlineresweb/search-teetime"
   },
   {
     "id": "the-welk-oaks-course",
@@ -485,7 +517,8 @@
     "latitude": 33.2306579,
     "longitude": -117.1419644,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://jcgoakspublic21.cps.golf/onlineresweb/search-teetime"
   },
   {
     "id": "twin-oaks-golf-course",
@@ -497,7 +530,8 @@
     "latitude": 33.1648383,
     "longitude": -117.1588671,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.jcgolf.com/public-players-tee-times"
   },
   {
     "id": "carlton-oaks-golf-club",
@@ -509,7 +543,8 @@
     "latitude": 32.840144,
     "longitude": -117.011073,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.carltonoaksgolf.com/tee-times/"
   },
   {
     "id": "cottonwood-golf-club-ivanhoe-course",
@@ -523,7 +558,8 @@
     "latitude": 32.7482842,
     "longitude": -116.9103003,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://cottonwoodgolf.com/book-a-tee-time/"
   },
   {
     "id": "rams-hill-golf-club",
@@ -535,7 +571,8 @@
     "latitude": 33.1938442381,
     "longitude": -116.3241648674,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://ramshill.com/tee-sheet/"
   },
   {
     "id": "singing-hills-golf-club-oak-glen",
@@ -548,7 +585,8 @@
     "latitude": 32.784501,
     "longitude": -116.883605,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://sycuan.ezlinksgolf.com/index.html#/preSearch"
   },
   {
     "id": "singing-hills-golf-club-willow-glen",
@@ -561,7 +599,8 @@
     "latitude": 32.784501,
     "longitude": -116.883605,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://sycuan.ezlinksgolf.com/index.html#/preSearch"
   },
   {
     "id": "singing-hills-golf-club-pine-glen",
@@ -574,7 +613,8 @@
     "latitude": 32.784501,
     "longitude": -116.883605,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://sycuan.ezlinksgolf.com/index.html#/preSearch"
   },
   {
     "id": "steele-canyon-golf-club",
@@ -586,7 +626,8 @@
     "latitude": 32.743633,
     "longitude": -116.8943469,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://steele-canyon-golf-course.book.teeitup.com/"
   },
   {
     "id": "the-springs-at-borrego-golf-course",
@@ -598,7 +639,8 @@
     "latitude": 33.266217,
     "longitude": -116.3655645,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.chronogolf.com/club/the-springs-at-borrego-rv-resort-golf-course"
   },
   {
     "id": "willowbrook-golf-course",
@@ -634,7 +676,8 @@
     "latitude": 32.6624868,
     "longitude": -117.0326988,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://chulavistagc.com/"
   },
   {
     "id": "coronado-golf-course",
@@ -647,7 +690,8 @@
     "latitude": 32.6847548,
     "longitude": -117.1660105,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.golfcoronado.com/teetimes"
   },
   {
     "id": "enagic-golf-club-at-eastlake",
@@ -661,7 +705,8 @@
     "latitude": 32.6400337,
     "longitude": -116.9581069,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.enagicgolfclub.com/tee-times/"
   },
   {
     "id": "national-city-golf-course",
@@ -673,7 +718,8 @@
     "latitude": 32.6615877,
     "longitude": -117.0839586,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://national-city-golf-course.book.teeitup.com/"
   },
   {
     "id": "the-grand-golf-club-at-fairmont-grand-del-mar",
@@ -686,7 +732,8 @@
     "latitude": 32.9413326,
     "longitude": -117.1991231,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.granddelmar.com/golf/request-a-tee-time/"
   },
   {
     "id": "omni-la-costa-north-course",
@@ -722,7 +769,8 @@
     "latitude": 32.8018653,
     "longitude": -117.0975138,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://sandiego.navylifesw.com/programs/c1d61f7b-22c2-4a14-8939-b24c22d3c8ac"
   },
   {
     "id": "admiral-baker-south-course",
@@ -734,7 +782,8 @@
     "latitude": 32.8018653,
     "longitude": -117.0975138,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://sandiego.navylifesw.com/programs/c1d61f7b-22c2-4a14-8939-b24c22d3c8ac"
   },
   {
     "id": "miramar-memorial-golf-course",
@@ -747,7 +796,8 @@
     "latitude": 32.8836212,
     "longitude": -117.146721,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.chronogolf.com/club/miramar-memorial-golf-course"
   },
   {
     "id": "marine-memorial-golf-course",
@@ -759,7 +809,8 @@
     "latitude": 33.2678797,
     "longitude": -117.3288745,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.chronogolf.com/club/marine-memorial-golf-course-california"
   },
   {
     "id": "barona-creek-golf-club",
@@ -895,7 +946,7 @@
   },
   {
     "id": "sea-n-air-golf-course",
-    "name": "Sea \u2019N Air Golf Course",
+    "name": "Sea ’N Air Golf Course",
     "aliases": [
       "sea n air",
       "sea and air golf course"
@@ -904,7 +955,8 @@
     "latitude": 32.6914486,
     "longitude": -117.1944776,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://coronado.navylifesw.com/programs/434d53dc-2cfd-4df4-9a2f-9610df25efef"
   },
   {
     "id": "de-anza-desert-club",
@@ -916,6 +968,7 @@
     "latitude": 33.2892433,
     "longitude": -116.386333,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://deanzacountryclub.com/PublicTeeTimes/TeeSheet"
   }
 ]

@@ -10,3 +10,4 @@ venv/
 .env.*
 .DS_Store
 favorites.json
+add_booking_urls.py
