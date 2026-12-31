@@ -1,6 +1,16 @@
 # Golf Weather Assistant
 
-Ranks public golf courses in San Diego County—plus Pebble Beach Golf Links, TPC Scottsdale (Stadium), and Bandon Dunes—and playable tee-time windows (default: 4-hour rounds) using the Python standard library and the free Open-Meteo API, with a thin Strands + local Ollama agent layer.
+**When’s the best time to play, and which course has the better weather?**
+
+Ask Golf Weather Assistant about one course or compare up to three. It checks the forecast for your entire 9- or 18-hole round, looking for less rain, calmer winds, and clearer skies. Tell it when you need to finish, and it’ll only show windows that fit. If none meet your weather preferences, it explains why instead of calling a bad window a good one.
+
+Try it:
+
+> “Compare Willowbrook and Balboa Park for nine holes this Saturday. I need to finish by 4 p.m.”
+
+## How it works
+
+Covers public golf courses in San Diego County—plus Pebble Beach Golf Links, TPC Scottsdale (Stadium), and Bandon Dunes—and ranks playable tee-time windows (default: 18 holes, estimated 4-hour rounds) using the Python standard library and the free Open-Meteo API, with a thin Strands + local Ollama agent layer.
 
 ## Features
 
