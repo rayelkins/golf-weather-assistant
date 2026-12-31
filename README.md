@@ -1,6 +1,22 @@
 # Golf Weather Assistant
 
-Ranks golf courses and upcoming 4-hour tee-time windows by forecast playability using the Python standard library and the free Open-Meteo API, with a thin Strands + local Ollama agent layer.
+Ranks golf courses and playable tee-time windows (default: 4-hour rounds) using the Python standard library and the free Open-Meteo API, with a thin Strands + local Ollama agent layer.
+
+## Features
+
+- **Single-course forecasts** (`get_golf_weather`): finds the best weather window for a named course (or alias) on a target date.
+- **Up to three-course comparisons** (`compare_golf_weather`): resolves the date once in `America/Los_Angeles`, deduplicates aliases by canonical course ID, rejects more than 3 unique courses before fetching, and orders results deterministically in Python—never in the model.
+- **Custom round duration & finish-by cutoff**: defaults to 4 hours (`07:00`–`18:00`), with optional `round_hours` (1–12 whole hours) and `finish_by` (whole-hour cutoffs like `"4 p.m."` or `"16:00"`), applied consistently in both tools.
+- **Explicit weather thresholds & fallbacks**:
+  - Default round limits: `0.0 in` precipitation (with precipitation aligned to the preceding hour `(T-1h, T]`), `<= 20%` rain probability, `<= 15 mph` average sustained wind, and `<= 22 mph` peak gusts.
+  - Strict ranking order shared by single-course and comparison flows (`window_rank_key`): total precipitation, max precipitation probability, peak wind gusts, average wind, average cloud cover, then earliest start time.
+  - Qualifying windows always beat fallbacks. Exact ties are reported explicitly instead of picking a winner. Unqualified fallbacks are labeled clearly; trace rain (`<0.01 in`) is never rounded to `0.00 in`.
+  - Unresolved courses, forecast failures, and insufficient data are reported separately rather than ranked as bad weather.
+  - Recommendations are scoped strictly to successfully checked courses and never imply tee times are available to book.
+- **Minimal, local-first boundaries**:
+  - Only two read-only runtime tools are exposed: `get_golf_weather` and `compare_golf_weather` (no browser, shell, or generic URL-fetch tools).
+  - Inference runs explicitly against a local Ollama host (`localhost`, `127.0.0.1`, or `::1`).
+  - Forecasts come only from the hard-coded `https://api.open-meteo.com/v1/forecast` endpoint with TLS verification, HTTP redirect rejection, and response/unit validation.
 
 ## Project Structure
 
@@ -10,10 +26,10 @@ golf-weather-assistant/
 ├── README.md
 ├── .gitignore
 ├── requirements.txt
-├── courses.json
-├── weather.py
-├── ranking.py
-├── agent.py
+├── courses.json      # Course catalog mapping names and aliases to coordinates
+├── weather.py        # Open-Meteo HTTPS client, redirect rejection, validation
+├── ranking.py        # Pure-Python scoring, round ranking, and comparison logic
+├── agent.py          # Thin Strands + local Ollama CLI and the two tools
 └── tests/
     ├── fixtures/
     │   └── forecast_sample.json
@@ -38,17 +54,31 @@ ollama list
 
 ## Usage
 
-Run the Strands + Ollama agent:
+Single-course forecast:
 
 ```bash
 python agent.py "What is the best weather window for an 18-hole round at Torrey Pines South this Saturday?"
 ```
 
-Pass `--debug` to print the raw `get_golf_weather` input and output to stderr so you can verify tool calls against the final answer:
+Compare up to three courses on the same date:
 
 ```bash
-python agent.py --debug "What is the best weather window for an 18-hole round at Torrey Pines South this Saturday?"
+python agent.py "Compare Torrey Pines South, Willowbrook, and Balboa Park for this Saturday. Where is the weather best for an 18-hole round?"
 ```
+
+Specify a custom round duration and finish-by cutoff:
+
+```bash
+python agent.py "Compare Willowbrook and Balboa Park for a two-hour round Saturday, finishing by 4 p.m."
+```
+
+Pass `--debug` to print raw tool inputs and outputs to stderr so you can verify tool calls against the final answer:
+
+```bash
+python agent.py --debug "Compare Willowbrook and Balboa Park for a two-hour round Saturday, finishing by 4 p.m."
+```
+
+Supported date formats (resolved in `America/Los_Angeles`): `YYYY-MM-DD`, `today`, `tomorrow`, `<weekday>`, and `this <weekday>`. Ambiguous phrases like `next Saturday` prompt for an explicit `YYYY-MM-DD` date.
 
 Override the model or host with `--model` / `--host` (or `OLLAMA_MODEL` / `OLLAMA_HOST`).
 
@@ -56,8 +86,10 @@ Customize the course catalog by editing `courses.json` (currently 73 courses: 72
 
 ## Tests
 
-Run offline unit tests (no network calls):
+Run offline unit tests (no network calls, 31 tests):
 
 ```bash
-python3 -m unittest discover -s tests -v
+.venv/bin/python -m unittest discover -s tests -v
 ```
+
+Note: Antigravity's development sandbox does not enforce outbound network rules for the Python app when run standalone. If strict egress restrictions are required at runtime, enforce them externally (firewall, container network policy, or proxy allowlist).
