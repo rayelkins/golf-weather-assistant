@@ -1,0 +1,757 @@
+(() => {
+  "use strict";
+
+  const state = {
+    courses: [],
+    coursesById: new Map(),
+    selectedIds: new Set(),
+    maxCourses: 3,
+    favorites: { configured: false, course_ids: [], error: null },
+    busy: false,
+    askBusy: false,
+    hasScorecard: false,
+  };
+
+  const form = document.getElementById("forecast-form");
+  const askForm = document.getElementById("ask-form");
+  const askPromptEl = document.getElementById("ask-prompt");
+  const askStatusEl = document.getElementById("ask-status");
+  const askErrorEl = document.getElementById("ask-error");
+  const askBtn = document.getElementById("ask-btn");
+  const resultsStaleNoteEl = document.getElementById("results-stale-note");
+  const courseListEl = document.getElementById("course-list");
+  const courseFilterEl = document.getElementById("course-filter");
+  const selectionCountEl = document.getElementById("selection-count");
+  const manualSectionEl = document.getElementById("manual-courses-section");
+  const favoritesNoticeEl = document.getElementById("favorites-notice");
+  const favoritesSummaryEl = document.getElementById("favorites-summary");
+  const roundDateEl = document.getElementById("round-date");
+  const finishByEl = document.getElementById("finish-by");
+  const formErrorEl = document.getElementById("form-error");
+  const submitBtn = document.getElementById("submit-btn");
+  const resultsContentEl = document.getElementById("results-content");
+  const defaultsNoteEl = document.getElementById("defaults-note");
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function clearNode(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function getSelectionMode() {
+    const checked = form.querySelector('input[name="selection_mode"]:checked');
+    return checked ? checked.value : "courses";
+  }
+
+  function getHoles() {
+    const checked = form.querySelector('input[name="holes"]:checked');
+    return checked ? Number(checked.value) : 18;
+  }
+
+  function setDefaultDate() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    roundDateEl.value = `${y}-${m}-${d}`;
+  }
+
+  function showFormError(message) {
+    if (!message) {
+      formErrorEl.hidden = true;
+      formErrorEl.textContent = "";
+      return;
+    }
+    formErrorEl.hidden = false;
+    formErrorEl.textContent = message;
+  }
+
+  function showAskError(message) {
+    if (!message) {
+      askErrorEl.hidden = true;
+      askErrorEl.textContent = "";
+      return;
+    }
+    askErrorEl.hidden = false;
+    askErrorEl.textContent = message;
+  }
+
+  function showAskStatus(title, bodyText) {
+    if (!title && !bodyText) {
+      askStatusEl.hidden = true;
+      clearNode(askStatusEl);
+      return;
+    }
+    clearNode(askStatusEl);
+    if (title) {
+      askStatusEl.appendChild(el("span", "ask-status-title", title));
+    }
+    if (bodyText) {
+      askStatusEl.appendChild(el("p", "reply-text", bodyText));
+    }
+    askStatusEl.hidden = false;
+  }
+
+  function setStaleNote(visible) {
+    resultsStaleNoteEl.hidden = !(visible && state.hasScorecard);
+  }
+
+  function updateSubmitLabel() {
+    if (state.busy) return;
+    if (getSelectionMode() === "favorites") {
+      submitBtn.textContent = "Compare weather";
+      return;
+    }
+    submitBtn.textContent = state.selectedIds.size > 1 ? "Compare weather" : "Check weather";
+  }
+
+  function updateSelectionCount() {
+    selectionCountEl.textContent = `${state.selectedIds.size} / ${state.maxCourses} selected`;
+    updateSubmitLabel();
+  }
+
+  function renderFavoritesState() {
+    const mode = getSelectionMode();
+    if (mode === "favorites") {
+      manualSectionEl.hidden = true;
+      if (state.favorites.configured && state.favorites.course_ids.length > 0) {
+        favoritesNoticeEl.hidden = true;
+        favoritesSummaryEl.hidden = false;
+        clearNode(favoritesSummaryEl);
+        favoritesSummaryEl.appendChild(el("strong", "", "Saved favorite courses:"));
+        const ul = el("ul");
+        for (const id of state.favorites.course_ids) {
+          const course = state.coursesById.get(id);
+          ul.appendChild(el("li", "", course ? `${course.name} (${course.location})` : id));
+        }
+        favoritesSummaryEl.appendChild(ul);
+      } else {
+        favoritesSummaryEl.hidden = true;
+        favoritesNoticeEl.hidden = false;
+        favoritesNoticeEl.textContent =
+          state.favorites.error ||
+          "No favorites configured yet. Switch to Select courses to pick manually.";
+      }
+    } else {
+      manualSectionEl.hidden = false;
+      favoritesSummaryEl.hidden = true;
+      favoritesNoticeEl.hidden = true;
+    }
+    updateSubmitLabel();
+  }
+
+  function renderCourseList() {
+    const query = courseFilterEl.value.trim().toLowerCase();
+    clearNode(courseListEl);
+
+    const filtered = state.courses.filter((course) => {
+      if (!query) return true;
+      return (
+        course.name.toLowerCase().includes(query) ||
+        course.location.toLowerCase().includes(query) ||
+        course.id.toLowerCase().includes(query)
+      );
+    });
+
+    if (filtered.length === 0) {
+      courseListEl.appendChild(el("p", "muted", "No courses match that filter."));
+      return;
+    }
+
+    for (const course of filtered) {
+      const label = el("label", "course-item");
+      const checkbox = el("input");
+      checkbox.type = "checkbox";
+      checkbox.value = course.id;
+      checkbox.checked = state.selectedIds.has(course.id);
+      checkbox.disabled = !checkbox.checked && state.selectedIds.size >= state.maxCourses;
+
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) {
+          if (state.selectedIds.size >= state.maxCourses) {
+            checkbox.checked = false;
+            return;
+          }
+          state.selectedIds.add(course.id);
+        } else {
+          state.selectedIds.delete(course.id);
+        }
+        showFormError("");
+        updateSelectionCount();
+        renderCourseList();
+      });
+
+      const textWrap = el("span");
+      textWrap.appendChild(el("span", "course-item-name", course.name));
+      textWrap.appendChild(el("span", "course-item-meta", course.location));
+
+      label.appendChild(checkbox);
+      label.appendChild(textWrap);
+      courseListEl.appendChild(label);
+    }
+  }
+
+  function formatNumber(value, decimals) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return "n/a";
+    const fixed = num.toFixed(decimals);
+    return fixed.includes(".") ? fixed.replace(/\.?0+$/, "") : fixed;
+  }
+
+  function formatPrecip(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return "n/a";
+    if (num > 0 && num < 0.005) return "<0.01 in";
+    return `${num.toFixed(2)} in`;
+  }
+
+  function formatClockParts(hour, minute) {
+    if (minute === 0 && hour === 12) return { hm: "noon", mer: "" };
+    if (minute === 0 && hour === 0) return { hm: "midnight", mer: "" };
+    const mer = hour < 12 ? "a.m." : "p.m.";
+    const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+    return { hm: `${hour12}:${String(minute).padStart(2, "0")}`, mer };
+  }
+
+  function parseIsoClock(isoStr) {
+    if (typeof isoStr !== "string") return null;
+    const match = isoStr.match(/T(\d{2}):(\d{2})/);
+    if (!match) return null;
+    return { hour: Number(match[1]), minute: Number(match[2]) };
+  }
+
+  function formatWindowRange(startIso, endIso) {
+    const s = parseIsoClock(startIso);
+    const e = parseIsoClock(endIso);
+    if (!s || !e) return "n/a";
+    const sp = formatClockParts(s.hour, s.minute);
+    const ep = formatClockParts(e.hour, e.minute);
+    if (sp.mer && sp.mer === ep.mer) {
+      return `${sp.hm}–${ep.hm} ${ep.mer}`;
+    }
+    const startText = `${sp.hm} ${sp.mer}`.trim();
+    const endText = `${ep.hm} ${ep.mer}`.trim();
+    return `${startText}–${endText}`;
+  }
+
+  function formatCutoffLabel(hhmm) {
+    if (typeof hhmm !== "string" || !hhmm.includes(":")) return hhmm;
+    const [hStr, mStr] = hhmm.split(":");
+    const hour = Number(hStr);
+    const minute = Number(mStr);
+    if (minute === 0 && hour === 12) return "noon";
+    if (minute === 0 && hour === 0) return "midnight";
+    const mer = hour < 12 ? "a.m." : "p.m.";
+    const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+    return minute === 0 ? `${hour12} ${mer}` : `${hour12}:${String(minute).padStart(2, "0")} ${mer}`;
+  }
+
+  function cutoffRelationForEnd(endIso, finishByHHMM) {
+    if (!endIso || !finishByHHMM || !finishByHHMM.includes(":")) return "fits";
+    const e = parseIsoClock(endIso);
+    if (!e) return "fits";
+    const [ch, cm] = finishByHHMM.split(":").map(Number);
+    const endMin = e.hour * 60 + e.minute;
+    const cutMin = ch * 60 + cm;
+    return endMin < cutMin ? "finishes before" : "fits";
+  }
+
+  function isSafeHttpsUrl(raw) {
+    if (typeof raw !== "string" || !raw.startsWith("https://")) return false;
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === "https:" && Boolean(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
+
+  function buildMetricsGrid(metrics) {
+    const dl = el("dl", "metrics-grid");
+    const items = [
+      ["Rain prob", metrics ? `${formatNumber(metrics.max_precip_prob, 0)}%` : "n/a"],
+      ["Total rain", metrics ? formatPrecip(metrics.total_precip_in) : "n/a"],
+      ["Avg wind", metrics ? `${formatNumber(metrics.avg_wind_mph, 1)} mph` : "n/a"],
+      ["Peak gusts", metrics ? `${formatNumber(metrics.max_gust_mph, 1)} mph` : "n/a"],
+      ["Cloud cover", metrics ? `${formatNumber(metrics.avg_cloud_cover_pct, 1)}%` : "n/a"],
+    ];
+    for (const [label, value] of items) {
+      const wrap = el("div", "metric");
+      wrap.appendChild(el("dt", "", label));
+      wrap.appendChild(el("dd", "", value));
+      dl.appendChild(wrap);
+    }
+    return dl;
+  }
+
+  function buildWindowCard(courseName, windowData, qualified, reasons) {
+    const card = el("article", `scorecard-row ${qualified ? "qualifying-row" : "fallback-row"}`);
+    const head = el("div", "row-head");
+
+    const titleWrap = el("div");
+    titleWrap.appendChild(el("h3", "course-title", courseName));
+    const badge = el(
+      "span",
+      `row-label ${qualified ? "" : "fallback-label"}`,
+      qualified ? "✓ Qualifying window" : "⚠ Unqualified fallback"
+    );
+    titleWrap.appendChild(badge);
+
+    const timeRange = el(
+      "div",
+      "window-time",
+      formatWindowRange(windowData.start_time, windowData.end_time)
+    );
+    head.appendChild(titleWrap);
+    head.appendChild(timeRange);
+    card.appendChild(head);
+
+    card.appendChild(buildMetricsGrid(windowData.metrics));
+
+    const reasonList = Array.isArray(reasons) && reasons.length > 0 ? reasons : windowData.reasons || [];
+    if (reasonList.length > 0) {
+      const ul = el("ul", "reasons-list");
+      for (const reason of reasonList) {
+        ul.appendChild(el("li", "", reason));
+      }
+      card.appendChild(ul);
+    }
+    return card;
+  }
+
+  function renderBookingLinks(links) {
+    const safeLinks = (Array.isArray(links) ? links : []).filter((item) => isSafeHttpsUrl(item.url));
+    if (safeLinks.length === 0) return null;
+
+    const section = el("section", "booking-section");
+    section.appendChild(el("h3", "", "Course tee-time pages"));
+    const ul = el("ul", "booking-list");
+
+    for (const item of safeLinks) {
+      const li = el("li", "booking-item");
+      const nameWrap = el("div");
+      nameWrap.appendChild(el("strong", "", item.course));
+      if (item.is_fallback) {
+        nameWrap.appendChild(
+          el(
+            "span",
+            "booking-note",
+            "Unqualified fallback — check availability only, not a recommendation to book."
+          )
+        );
+      }
+
+      const link = el("a", "booking-link", "Open tee-time page");
+      link.href = item.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+
+      li.appendChild(nameWrap);
+      li.appendChild(link);
+      ul.appendChild(li);
+    }
+
+    section.appendChild(ul);
+    return section;
+  }
+
+  function renderIssuesSection(result) {
+    const lines = [];
+    for (const item of result.schedule_conflicts || []) {
+      lines.push(`Schedule conflict — ${item.course}: ${item.reason}`);
+    }
+    for (const item of result.insufficient_data || []) {
+      lines.push(`Insufficient data — ${item.course}: ${item.reason}`);
+    }
+    for (const item of result.forecast_failures || []) {
+      lines.push(`Forecast failure — ${item.course}: ${item.error}`);
+    }
+    for (const item of result.unresolved || []) {
+      lines.push(`Unresolved course — ${item.query}: ${item.reason}`);
+    }
+    if (lines.length === 0) return null;
+
+    const section = el("section", "issues-section");
+    section.appendChild(el("h3", "", "Separate notes"));
+    const ul = el("ul");
+    for (const text of lines) {
+      ul.appendChild(el("li", "", text));
+    }
+    section.appendChild(ul);
+    return section;
+  }
+
+  function renderResults(data) {
+    clearNode(resultsContentEl);
+
+    if (data.mode === "ask_reply") {
+      return;
+    }
+
+    state.hasScorecard = true;
+    setStaleNote(false);
+    showAskError("");
+    if (!state.askBusy) {
+      showAskStatus("", "");
+    }
+
+    const header = el("div", "result-header");
+    const cutoffText = data.finish_by ? ` · Finish by ${formatCutoffLabel(data.finish_by)} PT` : "";
+    header.appendChild(
+      el(
+        "p",
+        "result-meta",
+        `${data.date} · ${data.holes} holes (est. ${data.estimated_duration_hours} hrs)${cutoffText} · Times in America/Los_Angeles (PT)`
+      )
+    );
+    resultsContentEl.appendChild(header);
+
+    const status = data.status;
+    if (data.mode === "single") {
+      if (data.error && !data.status) {
+        resultsContentEl.appendChild(el("div", "status-banner neutral", data.error));
+        return;
+      }
+
+      if (status === "ok" && Array.isArray(data.windows) && data.windows.length > 0) {
+        resultsContentEl.appendChild(
+          el("div", "status-banner qualifying", `✓ Qualifying window found for ${data.course}`)
+        );
+        if (data.finish_by) {
+          resultsContentEl.appendChild(
+            el("p", "cutoff-note", `This window fits your ${formatCutoffLabel(data.finish_by)} cutoff.`)
+          );
+        }
+        resultsContentEl.appendChild(
+          buildWindowCard(data.course, data.windows[0], true, data.windows[0].reasons)
+        );
+
+        if (data.windows.length > 1) {
+          const alt = el("section", "alt-windows");
+          alt.appendChild(el("h3", "", "Other qualifying windows"));
+          const table = el("table", "alt-table");
+          const thead = el("thead");
+          const hrow = el("tr");
+          for (const col of ["Window", "Rain prob", "Total rain", "Avg wind", "Gusts", "Cloud"]) {
+            hrow.appendChild(el("th", "", col));
+          }
+          thead.appendChild(hrow);
+          table.appendChild(thead);
+          const tbody = el("tbody");
+          for (const win of data.windows.slice(1)) {
+            const tr = el("tr");
+            tr.appendChild(el("td", "", formatWindowRange(win.start_time, win.end_time)));
+            tr.appendChild(el("td", "", `${formatNumber(win.metrics.max_precip_prob, 0)}%`));
+            tr.appendChild(el("td", "", formatPrecip(win.metrics.total_precip_in)));
+            tr.appendChild(el("td", "", `${formatNumber(win.metrics.avg_wind_mph, 1)} mph`));
+            tr.appendChild(el("td", "", `${formatNumber(win.metrics.max_gust_mph, 1)} mph`));
+            tr.appendChild(el("td", "", `${formatNumber(win.metrics.avg_cloud_cover_pct, 1)}%`));
+            tbody.appendChild(tr);
+          }
+          table.appendChild(tbody);
+          alt.appendChild(table);
+          resultsContentEl.appendChild(alt);
+        }
+      } else if (status === "fallback" && data.fallback && data.fallback.window) {
+        const win = data.fallback.window;
+        resultsContentEl.appendChild(
+          el(
+            "div",
+            "status-banner fallback",
+            `⚠ No ${data.holes}-hole window qualified for ${data.course}`
+          )
+        );
+        if (data.finish_by) {
+          const relation = cutoffRelationForEnd(win.end_time, data.finish_by);
+          resultsContentEl.appendChild(
+            el(
+              "p",
+              "cutoff-note",
+              `The unqualified fallback ${relation} your ${formatCutoffLabel(data.finish_by)} cutoff, but it does not meet your weather preferences.`
+            )
+          );
+        } else {
+          resultsContentEl.appendChild(
+            el(
+              "p",
+              "cutoff-note",
+              "This is an unqualified fallback window that does not meet your weather preferences."
+            )
+          );
+        }
+        resultsContentEl.appendChild(buildWindowCard(data.course, win, false, win.reasons));
+      } else if (status === "schedule_conflict") {
+        const explanation =
+          (data.fallback && data.fallback.explanation) ||
+          "Schedule conflict: no hourly tee-off window fits the requested duration and finish-by cutoff.";
+        resultsContentEl.appendChild(el("div", "status-banner neutral", explanation));
+      } else {
+        const explanation =
+          (data.fallback && data.fallback.explanation) ||
+          "Insufficient forecast data to evaluate a complete round window.";
+        resultsContentEl.appendChild(el("div", "status-banner neutral", explanation));
+      }
+    } else {
+      const checkedCount = Array.isArray(data.ranked_courses) ? data.ranked_courses.length : 0;
+      if (status === "ok") {
+        resultsContentEl.appendChild(
+          el(
+            "div",
+            "status-banner qualifying",
+            `✓ Best weather among ${checkedCount} course(s): ${data.winner}`
+          )
+        );
+        if (data.finish_by) {
+          resultsContentEl.appendChild(
+            el("p", "cutoff-note", `All shown windows fit your ${formatCutoffLabel(data.finish_by)} cutoff.`)
+          );
+        }
+      } else if (status === "tie") {
+        const tiedNames = (data.tied_courses || []).join(", ");
+        resultsContentEl.appendChild(
+          el("div", "status-banner qualifying", `✓ Exact tie: ${tiedNames}`)
+        );
+        if (data.finish_by) {
+          resultsContentEl.appendChild(
+            el("p", "cutoff-note", `All shown windows fit your ${formatCutoffLabel(data.finish_by)} cutoff.`)
+          );
+        }
+      } else if (status === "fallback") {
+        resultsContentEl.appendChild(
+          el(
+            "div",
+            "status-banner fallback",
+            `⚠ No ${data.holes}-hole window qualified at any of the ${checkedCount} checked course(s)`
+          )
+        );
+        if (data.finish_by) {
+          resultsContentEl.appendChild(
+            el(
+              "p",
+              "cutoff-note",
+              `These unqualified fallback windows fit your ${formatCutoffLabel(data.finish_by)} cutoff, but miss your weather preferences.`
+            )
+          );
+        } else {
+          resultsContentEl.appendChild(
+            el(
+              "p",
+              "cutoff-note",
+              "These are unqualified fallback windows that miss your weather preferences."
+            )
+          );
+        }
+      } else if (status === "schedule_conflict") {
+        resultsContentEl.appendChild(
+          el(
+            "div",
+            "status-banner neutral",
+            data.summary || "Schedule conflict: no tee-off window fits your requested duration and cutoff."
+          )
+        );
+      } else {
+        resultsContentEl.appendChild(
+          el(
+            "div",
+            "status-banner neutral",
+            data.summary || "No checked course had usable forecast data."
+          )
+        );
+      }
+
+      for (const entry of data.ranked_courses || []) {
+        if (!entry.best_window) continue;
+        resultsContentEl.appendChild(
+          buildWindowCard(entry.course, entry.best_window, Boolean(entry.qualified), entry.reasons)
+        );
+      }
+
+      const issuesEl = renderIssuesSection(data);
+      if (issuesEl) resultsContentEl.appendChild(issuesEl);
+    }
+
+    const bookingEl = renderBookingLinks(data.booking_links);
+    if (bookingEl) resultsContentEl.appendChild(bookingEl);
+  }
+
+  function setLoading(loading) {
+    state.busy = loading;
+    submitBtn.disabled = loading;
+    if (loading) {
+      submitBtn.textContent = "Checking forecast...";
+      state.hasScorecard = false;
+      setStaleNote(false);
+      clearNode(resultsContentEl);
+      resultsContentEl.appendChild(el("p", "muted", "Checking forecast..."));
+    } else {
+      updateSubmitLabel();
+    }
+  }
+
+  function setAskLoading(loading) {
+    state.askBusy = loading;
+    askBtn.disabled = loading;
+    if (loading) {
+      askBtn.textContent = "Asking assistant...";
+      showAskStatus("Checking with local assistant...", "This can be slow and may time out (up to 90s default).");
+      setStaleNote(true);
+    } else {
+      askBtn.textContent = "Ask the assistant";
+    }
+  }
+
+  async function loadCatalog() {
+    try {
+      const resp = await fetch("/api/courses");
+      const data = await resp.json();
+      if (!resp.ok) {
+        courseListEl.textContent = data.error || "Could not load courses.";
+        return;
+      }
+      state.courses = Array.isArray(data.courses) ? data.courses : [];
+      state.coursesById = new Map(state.courses.map((c) => [c.id, c]));
+      state.maxCourses = (data.defaults && data.defaults.max_comparison_courses) || 3;
+      state.favorites = data.favorites || { configured: false, course_ids: [], error: null };
+
+      if (data.defaults) {
+        const d = data.defaults;
+        defaultsNoteEl.textContent =
+          `Default thresholds: ${formatPrecip(d.max_precip_total_in)} rain, ` +
+          `≤${formatNumber(d.max_precip_prob, 0)}% rain probability, ` +
+          `≤${formatNumber(d.max_wind_mph, 0)} mph average wind, ` +
+          `≤${formatNumber(d.max_gust_mph, 0)} mph peak gusts ` +
+          `(${String(d.start_hour).padStart(2, "0")}:00–${String(d.end_hour).padStart(2, "0")}:00 ${d.timezone}).`;
+      }
+
+      updateSelectionCount();
+      renderCourseList();
+      renderFavoritesState();
+    } catch {
+      courseListEl.textContent = "Unable to load the course catalog from the local server.";
+    }
+  }
+
+  async function onSubmit(event) {
+    event.preventDefault();
+    if (state.busy) return;
+    showFormError("");
+
+    const mode = getSelectionMode();
+    const date = roundDateEl.value.trim();
+    const holes = getHoles();
+    const finishBy = finishByEl.value.trim() || null;
+
+    if (!date) {
+      showFormError("Please choose a date.");
+      return;
+    }
+
+    if (mode === "courses" && state.selectedIds.size === 0) {
+      showFormError("Select 1 to 3 courses, or choose My favorites.");
+      return;
+    }
+
+    if (mode === "favorites" && !state.favorites.configured) {
+      showFormError(
+        state.favorites.error ||
+          "No favorites configured yet. Switch to Select courses to pick manually."
+      );
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const resp = await fetch("/api/forecast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          courses: mode === "courses" ? Array.from(state.selectedIds) : [],
+          date,
+          holes,
+          finish_by: finishBy,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showFormError(data.error || "Could not check the forecast.");
+        clearNode(resultsContentEl);
+        resultsContentEl.appendChild(
+          el("p", "muted", "No forecast result was returned. Adjust your request and try again.")
+        );
+        return;
+      }
+      renderResults(data);
+    } catch {
+      showFormError("Unable to reach the local server.");
+      clearNode(resultsContentEl);
+      resultsContentEl.appendChild(
+        el("p", "muted", "Check that the local server is still running and try again.")
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function onAskSubmit(event) {
+    event.preventDefault();
+    if (state.askBusy) return;
+    showAskError("");
+
+    const prompt = askPromptEl.value.trim();
+    if (!prompt) {
+      showAskStatus("", "");
+      showAskError("Enter a question for the assistant, or use the forecast form above.");
+      setStaleNote(true);
+      return;
+    }
+
+    setAskLoading(true);
+    try {
+      const resp = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showAskStatus("", "");
+        showAskError(data.error || "The assistant could not complete that request.");
+        setStaleNote(true);
+        return;
+      }
+      if (data.mode === "ask_reply") {
+        showAskStatus("Assistant reply (no checked forecast)", data.message || "");
+        setStaleNote(true);
+        return;
+      }
+      showAskStatus("", "");
+      renderResults(data);
+    } catch {
+      showAskStatus("", "");
+      showAskError("Unable to reach the local server.");
+      setStaleNote(true);
+    } finally {
+      setAskLoading(false);
+    }
+  }
+
+  for (const radio of form.querySelectorAll('input[name="selection_mode"]')) {
+    radio.addEventListener("change", () => {
+      showFormError("");
+      renderFavoritesState();
+    });
+  }
+
+  courseFilterEl.addEventListener("input", renderCourseList);
+  form.addEventListener("submit", onSubmit);
+  askForm.addEventListener("submit", onAskSubmit);
+
+  setDefaultDate();
+  loadCatalog();
+})();

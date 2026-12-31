@@ -11,6 +11,7 @@ and ranks playable windows using pure-Python `ranking.py`.
 from __future__ import annotations
 
 import argparse
+from contextvars import ContextVar
 from datetime import date as dt_date, datetime, timedelta
 import json
 import os
@@ -86,6 +87,23 @@ SYSTEM_PROMPT = (
 _DEBUG = False
 _LAST_FAVORITES_RESULT: dict[str, Any] | None = None
 _LAST_TOOL_RESULT: dict[str, Any] | None = None
+_CAPTURE_CTX: ContextVar[dict[str, Any] | None] = ContextVar("_CAPTURE_CTX", default=None)
+
+
+def _record_tool_result(result: dict[str, Any], *, is_favorites: bool = False) -> None:
+    """Record tool output in the active request capture dict, or module globals for CLI compatibility."""
+    capture = _CAPTURE_CTX.get()
+    if capture is not None:
+        if is_favorites:
+            capture["last_favorites_result"] = result
+        else:
+            capture["last_tool_result"] = result
+        return
+    global _LAST_FAVORITES_RESULT, _LAST_TOOL_RESULT
+    if is_favorites:
+        _LAST_FAVORITES_RESULT = result
+    else:
+        _LAST_TOOL_RESULT = result
 
 
 def _build_system_prompt(now: datetime | None = None) -> str:
@@ -215,6 +233,86 @@ def _build_round_prefs(
     return prefs, finish_by_label, schedule_conflict_reason
 
 
+def run_single_course_forecast(
+    course: str,
+    date: str,
+    holes: int = 18,
+    finish_by: str | None = None,
+    *,
+    catalog: list[dict[str, Any]] | None = None,
+    fetch_fn: Callable[..., list[dict[str, Any]]] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Run a single-course forecast request without mutating module globals.
+
+    Returns (result_dict, should_record_last_result).
+    """
+    if "://" in course:
+        return {"error": "Pass a course name or alias, not a URL."}, False
+
+    try:
+        round_prefs, finish_by_label, schedule_conflict_reason = _build_round_prefs(
+            holes=holes,
+            finish_by=finish_by,
+        )
+        target_date = resolve_target_date(date)
+        courses = catalog if catalog is not None else load_courses(DEFAULT_COURSES_PATH)
+        resolved = resolve_course(course, courses)
+    except (KeyError, ValueError) as exc:
+        return {"error": str(exc)}, False
+
+    duration_hours = int(round_prefs["round_hours"])
+    if schedule_conflict_reason is not None:
+        return {
+            "course": resolved["name"],
+            "course_id": resolved["id"],
+            "location": resolved.get("location", ""),
+            "date": target_date,
+            "holes": holes,
+            "estimated_duration_hours": duration_hours,
+            "finish_by": finish_by_label,
+            "status": "schedule_conflict",
+            "windows": [],
+            "fallback": {
+                "label": "schedule_conflict",
+                "window": None,
+                "explanation": schedule_conflict_reason,
+            },
+        }, True
+
+    active_fetch = fetch_fn if fetch_fn is not None else fetch_forecast
+    try:
+        hourly = active_fetch(resolved, start_date=target_date, end_date=target_date)
+    except WeatherError as exc:
+        return {"error": str(exc)}, False
+
+    day_hours = [hour for hour in hourly if hour["time"].startswith(target_date)]
+    if not day_hours:
+        return {
+            "course": resolved["name"],
+            "course_id": resolved["id"],
+            "date": target_date,
+            "holes": holes,
+            "estimated_duration_hours": duration_hours,
+            "finish_by": finish_by_label,
+            "windows": [],
+            "error": f"No forecast hours available for {target_date}.",
+        }, True
+
+    ranked = rank_rounds(day_hours, preferences=round_prefs)
+    return {
+        "course": resolved["name"],
+        "course_id": resolved["id"],
+        "location": resolved.get("location", ""),
+        "date": target_date,
+        "holes": holes,
+        "estimated_duration_hours": duration_hours,
+        "finish_by": finish_by_label,
+        "status": ranked["status"],
+        "windows": ranked["windows"][:5],
+        "fallback": ranked["fallback"],
+    }, True
+
+
 @tool
 def get_golf_weather(
     course: str,
@@ -230,77 +328,15 @@ def get_golf_weather(
         holes: Number of holes to plan for: 9 (estimated 2 hours) or 18 (estimated 4 hours; default: 18).
         finish_by: Optional same-day San Diego local finish-by time (e.g. '4 p.m.', '4:30 PM', or '16:00').
     """
-    if "://" in course:
-        return {"error": "Pass a course name or alias, not a URL."}
-
-    try:
-        round_prefs, finish_by_label, schedule_conflict_reason = _build_round_prefs(
-            holes=holes,
-            finish_by=finish_by,
-        )
-        target_date = resolve_target_date(date)
-        courses = load_courses(DEFAULT_COURSES_PATH)
-        resolved = resolve_course(course, courses)
-    except (KeyError, ValueError) as exc:
-        return {"error": str(exc)}
-
-    global _LAST_TOOL_RESULT
-    duration_hours = int(round_prefs["round_hours"])
-    if schedule_conflict_reason is not None:
-        conflict_result: dict[str, Any] = {
-            "course": resolved["name"],
-            "course_id": resolved["id"],
-            "location": resolved.get("location", ""),
-            "date": target_date,
-            "holes": holes,
-            "estimated_duration_hours": duration_hours,
-            "finish_by": finish_by_label,
-            "status": "schedule_conflict",
-            "windows": [],
-            "fallback": {
-                "label": "schedule_conflict",
-                "window": None,
-                "explanation": schedule_conflict_reason,
-            },
-        }
-        _LAST_TOOL_RESULT = conflict_result
-        return conflict_result
-
-    try:
-        hourly = fetch_forecast(resolved, start_date=target_date, end_date=target_date)
-    except WeatherError as exc:
-        return {"error": str(exc)}
-
-    day_hours = [hour for hour in hourly if hour["time"].startswith(target_date)]
-    if not day_hours:
-        empty_result: dict[str, Any] = {
-            "course": resolved["name"],
-            "course_id": resolved["id"],
-            "date": target_date,
-            "holes": holes,
-            "estimated_duration_hours": duration_hours,
-            "finish_by": finish_by_label,
-            "windows": [],
-            "error": f"No forecast hours available for {target_date}.",
-        }
-        _LAST_TOOL_RESULT = empty_result
-        return empty_result
-
-    ranked = rank_rounds(day_hours, preferences=round_prefs)
-    result = {
-        "course": resolved["name"],
-        "course_id": resolved["id"],
-        "location": resolved.get("location", ""),
-        "date": target_date,
-        "holes": holes,
-        "estimated_duration_hours": duration_hours,
-        "finish_by": finish_by_label,
-        "status": ranked["status"],
-        "windows": ranked["windows"][:5],
-        "fallback": ranked["fallback"],
-    }
-    _LAST_TOOL_RESULT = result
-    if _DEBUG:
+    result, should_record = run_single_course_forecast(
+        course=course,
+        date=date,
+        holes=holes,
+        finish_by=finish_by,
+    )
+    if should_record:
+        _record_tool_result(result, is_favorites=False)
+    if should_record and "error" not in result and _DEBUG:
         print(
             f"[DEBUG tool input] course={course!r} date={date!r} "
             f"holes={holes!r} finish_by={finish_by!r}",
@@ -427,18 +463,17 @@ def _format_metrics(metrics: dict[str, Any]) -> str:
     )
 
 
-def format_booking_links(
+def enrich_booking_links(
     result: dict[str, Any],
     catalog: list[dict[str, Any]] | None = None,
-) -> str:
-    """Render verified booking links from courses.json for courses with a weather window.
+) -> list[dict[str, Any]]:
+    """Return validated booking link entries keyed strictly by canonical `course_id`.
 
-    Keyed strictly by canonical `course_id` from the structured tool result, never
-    by parsing model text or matching display names. Missing or malformed URLs are
-    omitted without affecting the weather result.
+    Never parses model text or matches display names. Missing or malformed URLs
+    are omitted without affecting the weather result.
     """
     if "error" in result:
-        return ""
+        return []
 
     entries: list[tuple[str, str, bool]] = []
     if "ranked_courses" in result:
@@ -460,14 +495,14 @@ def format_booking_links(
                 entries.append((str(result.get("course", course_id)), course_id, True))
 
     if not entries:
-        return ""
+        return []
 
     courses = catalog if catalog is not None else load_courses(DEFAULT_COURSES_PATH)
     catalog_by_id = {
         course["id"]: course for course in courses if isinstance(course.get("id"), str)
     }
 
-    lines: list[str] = []
+    links: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for course_name, course_id, is_fallback in entries:
         if course_id in seen_ids:
@@ -479,16 +514,40 @@ def format_booking_links(
         if valid_url is None:
             continue
         seen_ids.add(course_id)
-        if is_fallback:
+        links.append(
+            {
+                "course_id": course_id,
+                "course": course_name,
+                "url": valid_url,
+                "is_fallback": is_fallback,
+            }
+        )
+    return links
+
+
+def format_booking_links(
+    result: dict[str, Any],
+    catalog: list[dict[str, Any]] | None = None,
+) -> str:
+    """Render verified booking links from courses.json for courses with a weather window.
+
+    Keyed strictly by canonical `course_id` from the structured tool result, never
+    by parsing model text or matching display names. Missing or malformed URLs are
+    omitted without affecting the weather result.
+    """
+    links = enrich_booking_links(result, catalog=catalog)
+    if not links:
+        return ""
+
+    lines: list[str] = []
+    for link in links:
+        if link["is_fallback"]:
             lines.append(
-                f"- {course_name} (unqualified fallback — check availability only, "
-                f"not a recommendation to book): Check tee-time availability — {valid_url}"
+                f"- {link['course']} (unqualified fallback — check availability only, "
+                f"not a recommendation to book): Check tee-time availability — {link['url']}"
             )
         else:
-            lines.append(f"- {course_name}: Check tee-time availability — {valid_url}")
-
-    if not lines:
-        return ""
+            lines.append(f"- {link['course']}: Check tee-time availability — {link['url']}")
     return "\n".join(["Booking links:", *lines])
 
 
@@ -687,24 +746,22 @@ def _build_comparison_summary(
     return "No checked course had usable forecast data; no winner can be selected."
 
 
-@tool
-def compare_golf_weather(
+def run_course_comparison(
     courses: list[str],
     date: str,
     holes: int = 18,
     finish_by: str | None = None,
-) -> dict[str, Any]:
-    """Compare up to three unique golf courses on the same date.
+    *,
+    catalog: list[dict[str, Any]] | None = None,
+    favorites_path: Path | None = None,
+    fetch_fn: Callable[..., list[dict[str, Any]]] | None = None,
+) -> tuple[dict[str, Any], bool, bool]:
+    """Run a course comparison request without mutating module globals.
 
-    Args:
-        courses: List of course names, IDs, or aliases from courses.json (not URLs).
-        date: Target date phrase passed through unchanged (YYYY-MM-DD, 'today', 'tomorrow', or 'this <weekday>').
-        holes: Number of holes to plan for: 9 (estimated 2 hours) or 18 (estimated 4 hours; default: 18).
-        finish_by: Optional same-day San Diego local finish-by time (e.g. '4 p.m.', '4:30 PM', or '16:00').
+    Returns (result_dict, is_favorites, should_record_last_result).
     """
-    global _LAST_FAVORITES_RESULT, _LAST_TOOL_RESULT
     if not isinstance(courses, list) or not courses:
-        return {"error": "Provide a non-empty list of course names or aliases to compare."}
+        return {"error": "Provide a non-empty list of course names or aliases to compare."}, False, False
 
     is_favorites = any(_is_favorites_token(raw_course) for raw_course in courses)
 
@@ -714,12 +771,9 @@ def compare_golf_weather(
             finish_by=finish_by,
         )
         target_date = resolve_target_date(date)
-        catalog = load_courses(DEFAULT_COURSES_PATH)
+        active_catalog = catalog if catalog is not None else load_courses(DEFAULT_COURSES_PATH)
     except ValueError as exc:
-        error_result = {"error": str(exc)}
-        if is_favorites:
-            _LAST_FAVORITES_RESULT = error_result
-        return error_result
+        return {"error": str(exc)}, is_favorites, is_favorites
 
     duration_hours = int(round_prefs["round_hours"])
     unique_courses: list[dict[str, Any]] = []
@@ -729,20 +783,17 @@ def compare_golf_weather(
 
     if is_favorites:
         if len(courses) != 1:
-            error_result = {
+            return {
                 "error": (
                     "Pass ['favorites'] by itself to compare your saved favorite courses, "
                     "or pass explicit course names/aliases without 'favorites'."
                 )
-            }
-            _LAST_FAVORITES_RESULT = error_result
-            return error_result
+            }, True, True
         try:
-            unique_courses = load_favorites(DEFAULT_FAVORITES_PATH, catalog)
+            active_favorites_path = favorites_path if favorites_path is not None else DEFAULT_FAVORITES_PATH
+            unique_courses = load_favorites(active_favorites_path, active_catalog)
         except ValueError as exc:
-            error_result = {"error": str(exc)}
-            _LAST_FAVORITES_RESULT = error_result
-            return error_result
+            return {"error": str(exc)}, True, True
     else:
         for raw_course in courses:
             if not isinstance(raw_course, str) or not raw_course.strip():
@@ -752,7 +803,7 @@ def compare_golf_weather(
                 unresolved.append({"query": raw_course, "reason": "Pass a course name or alias, not a URL."})
                 continue
             try:
-                resolved = resolve_course(raw_course, catalog)
+                resolved = resolve_course(raw_course, active_catalog)
             except KeyError as exc:
                 unresolved.append({"query": raw_course, "reason": str(exc)})
                 continue
@@ -776,10 +827,7 @@ def compare_golf_weather(
             "unresolved": unresolved,
             "duplicates_removed": duplicates_removed,
         }
-        if _DEBUG:
-            print(f"[DEBUG tool input] courses={courses!r} date={date!r}", file=sys.stderr)
-            print(f"[DEBUG tool output] {result}", file=sys.stderr)
-        return result
+        return result, is_favorites, False
 
     if schedule_conflict_reason is not None:
         schedule_conflicts = [
@@ -811,19 +859,16 @@ def compare_golf_weather(
             duration_hours=duration_hours,
             finish_by=finish_by_label,
         )
-        if is_favorites:
-            _LAST_FAVORITES_RESULT = comparison
-        else:
-            _LAST_TOOL_RESULT = comparison
-        return comparison
+        return comparison, is_favorites, True
 
+    active_fetch = fetch_fn if fetch_fn is not None else fetch_forecast
     course_entries: list[dict[str, Any]] = []
     forecast_failures: list[dict[str, str]] = []
     empty_day_insufficient: list[dict[str, str]] = []
 
     for resolved in unique_courses:
         try:
-            hourly = fetch_forecast(resolved, start_date=target_date, end_date=target_date)
+            hourly = active_fetch(resolved, start_date=target_date, end_date=target_date)
         except WeatherError as exc:
             forecast_failures.append({"course": resolved["name"], "error": str(exc)})
             continue
@@ -862,19 +907,40 @@ def compare_golf_weather(
         duration_hours=duration_hours,
         finish_by=finish_by_label,
     )
+    return comparison, is_favorites, True
 
-    if _DEBUG:
+
+@tool
+def compare_golf_weather(
+    courses: list[str],
+    date: str,
+    holes: int = 18,
+    finish_by: str | None = None,
+) -> dict[str, Any]:
+    """Compare up to three unique golf courses on the same date.
+
+    Args:
+        courses: List of course names, IDs, or aliases from courses.json (not URLs).
+        date: Target date phrase passed through unchanged (YYYY-MM-DD, 'today', 'tomorrow', or 'this <weekday>').
+        holes: Number of holes to plan for: 9 (estimated 2 hours) or 18 (estimated 4 hours; default: 18).
+        finish_by: Optional same-day San Diego local finish-by time (e.g. '4 p.m.', '4:30 PM', or '16:00').
+    """
+    result, is_favorites, should_record = run_course_comparison(
+        courses=courses,
+        date=date,
+        holes=holes,
+        finish_by=finish_by,
+    )
+    if should_record:
+        _record_tool_result(result, is_favorites=is_favorites)
+    if _DEBUG and "status" in result and result.get("status") != "schedule_conflict":
         print(
             f"[DEBUG tool input] courses={courses!r} date={date!r} "
             f"holes={holes!r} finish_by={finish_by!r}",
             file=sys.stderr,
         )
-        print(f"[DEBUG tool output] {comparison}", file=sys.stderr)
-    if is_favorites:
-        _LAST_FAVORITES_RESULT = comparison
-    else:
-        _LAST_TOOL_RESULT = comparison
-    return comparison
+        print(f"[DEBUG tool output] {result}", file=sys.stderr)
+    return result
 
 
 def _validate_local_ollama_host(host: str) -> str:
@@ -916,6 +982,34 @@ def build_agent(
         system_prompt=system_prompt,
         callback_handler=None,
     )
+
+
+def run_agent_request(
+    prompt: str,
+    *,
+    model_id: str | None = None,
+    host: str | None = None,
+) -> dict[str, Any]:
+    """Run one Strands + Ollama prompt with request-scoped tool result capture.
+
+    Does not read or write module-level `_LAST_TOOL_RESULT` or
+    `_LAST_FAVORITES_RESULT`, so concurrent web requests remain isolated.
+    """
+    capture: dict[str, Any] = {
+        "last_tool_result": None,
+        "last_favorites_result": None,
+    }
+    token = _CAPTURE_CTX.set(capture)
+    try:
+        agent = build_agent(model_id=model_id, host=host)
+        response_text = _strip_thinking(str(agent(prompt)))
+    finally:
+        _CAPTURE_CTX.reset(token)
+    return {
+        "response_text": response_text,
+        "last_tool_result": capture["last_tool_result"],
+        "last_favorites_result": capture["last_favorites_result"],
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> int:

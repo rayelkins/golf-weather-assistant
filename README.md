@@ -47,15 +47,19 @@ golf-weather-assistant/
 ├── README.md
 ├── .gitignore
 ├── requirements.txt
+├── requirements-web.txt
 ├── courses.json      # Course catalog (coordinates, aliases, optional booking_url)
 ├── weather.py        # Open-Meteo HTTPS client, redirect rejection, validation, booking URL format check
 ├── ranking.py        # Pure-Python scoring, round ranking, and comparison logic
-├── agent.py          # Thin Strands + local Ollama CLI and the two tools
+├── agent.py          # Thin Strands + local Ollama CLI, shared request-scoped helpers, and the two tools
+├── web.py            # Local-only FastAPI app (127.0.0.1) serving the form UI, /api/forecast, and /api/ask
+├── static/           # Plain HTML, CSS, and JS (no build step, CDN, or external fonts)
 └── tests/
     ├── fixtures/
     │   ├── favorites_comparison_sample.json
     │   └── forecast_sample.json
-    └── test_ranking.py
+    ├── test_ranking.py
+    └── test_web.py
 ```
 
 ## Setup
@@ -124,6 +128,69 @@ Supported date formats (resolved in `America/Los_Angeles`): `YYYY-MM-DD`, `today
 Override the model or host with `--model` / `--host` (or `OLLAMA_MODEL` / `OLLAMA_HOST`).
 
 Customize the course catalog by editing `courses.json` (currently 73 courses: 70 in San Diego County, plus Pebble Beach Golf Links in Pebble Beach, CA; TPC Scottsdale (Stadium) in Scottsdale, AZ; and Bandon Dunes in Bandon, OR — 72 verified, 1 unverified: `salt-creek-golf-club`).
+
+## Local Web UI
+
+Start a local, form-first scorecard UI bound to `127.0.0.1:8000` (non-loopback bind hosts are rejected).
+
+- **Forecast form (`POST /api/forecast`)**: works **without Ollama**. Requires internet access to `https://api.open-meteo.com/v1/forecast` for live forecasts.
+- **Ask the assistant (`POST /api/ask`, experimental)**: optional plain-language field separate from the form. Requires **local Ollama** running with the configured model (default: `qwen3:4b`, overridable via `OLLAMA_HOST` / `OLLAMA_MODEL`) **and** internet access to Open-Meteo. Local inference can be slow and can time out (default `90s`, configurable via `ASK_TIMEOUT_SECONDS`). Only one Ask worker runs at a time per server process; overlapping requests return HTTP `409` while the previous worker finishes, and the forecast form stays usable.
+- **Time zone**: dates, tee-time hours (`07:00`–`18:00`), and `finish_by` cutoffs are evaluated in **`America/Los_Angeles` (Pacific time)** for **all** courses in the catalog, including courses outside California (such as Scottsdale and Bandon Dunes).
+- **Booking links**: labeled neutrally as **Open tee-time page** so shared municipal pages are not presented as direct tee sheets. Links are never fetched or preflighted by the app.
+
+Tested web dependencies (Python `3.12.10` on macOS): `fastapi==0.170.8`, `uvicorn==0.58.0`.
+
+### Fresh-clone setup (macOS / Linux)
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install -r requirements-web.txt
+
+# Start the local web UI
+python web.py
+# Open http://127.0.0.1:8000 in your browser (Ctrl+C to stop)
+
+# Or run the original CLI unchanged
+python agent.py "Compare Willowbrook and Balboa Park for nine holes this Saturday. I need to finish by 4 p.m."
+```
+
+Optional Ollama setup for **Ask the assistant** (and the CLI):
+
+```bash
+ollama serve
+ollama pull qwen3:4b
+ollama list
+```
+
+### Fresh-clone setup (Windows PowerShell — documented, unverified)
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+pip install -r requirements-web.txt
+
+# Start the local web UI
+python web.py
+# Open http://127.0.0.1:8000 in your browser (Ctrl+C to stop)
+
+# Or run the original CLI unchanged
+python agent.py "Compare Willowbrook and Balboa Park for nine holes this Saturday. I need to finish by 4 p.m."
+```
+
+Optional Ollama setup for **Ask the assistant** (and the CLI):
+
+```powershell
+ollama serve
+ollama pull qwen3:4b
+ollama list
+```
+
+Platform verification status:
+- **Tested**: macOS (Python `3.12.10` in `.venv`).
+- **Documented, not verified in this environment**: Linux, Windows PowerShell.
 
 ## Tests
 

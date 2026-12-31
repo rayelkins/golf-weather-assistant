@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Golf Weather Assistant</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="page">
+    <header class="site-header">
+      <div class="brand">
+        <h1>Golf Weather Assistant</h1>
+        <p class="subtitle">Check weather windows for 9 or 18 holes. The forecast form works without Ollama; Ask the assistant uses local Ollama.</p>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel form-panel" aria-labelledby="form-heading">
+        <h2 id="form-heading">Plan your round</h2>
+        <form id="forecast-form" novalidate>
+          <fieldset class="field-group">
+            <legend>Course selection</legend>
+            <div class="mode-toggle" role="radiogroup" aria-label="Course selection mode">
+              <label class="radio-option">
+                <input type="radio" name="selection_mode" value="courses" checked>
+                <span>Select courses</span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="selection_mode" value="favorites">
+                <span>My favorites</span>
+              </label>
+            </div>
+
+            <div id="favorites-notice" class="notice" hidden></div>
+
+            <div id="manual-courses-section">
+              <div class="course-search-row">
+                <label for="course-filter" class="sr-only">Filter courses</label>
+                <input
+                  id="course-filter"
+                  type="search"
+                  placeholder="Filter courses by name or city..."
+                  autocomplete="off"
+                >
+                <span id="selection-count" class="selection-count" aria-live="polite">0 / 3 selected</span>
+              </div>
+              <div id="course-list" class="course-list" role="group" aria-label="Available golf courses">
+                <p class="muted">Loading course catalog...</p>
+              </div>
+            </div>
+
+            <div id="favorites-summary" class="favorites-summary" hidden></div>
+          </fieldset>
+
+          <div class="form-row">
+            <div class="field-group">
+              <label for="round-date">Date</label>
+              <input id="round-date" name="date" type="date" required>
+            </div>
+
+            <fieldset class="field-group">
+              <legend>Round length</legend>
+              <div class="radio-row">
+                <label class="radio-option">
+                  <input type="radio" name="holes" value="9">
+                  <span>9 holes <small>(~2 hrs)</small></span>
+                </label>
+                <label class="radio-option">
+                  <input type="radio" name="holes" value="18" checked>
+                  <span>18 holes <small>(~4 hrs)</small></span>
+                </label>
+              </div>
+            </fieldset>
+          </div>
+
+          <div class="field-group">
+            <label for="finish-by">Finish by <span class="optional">(optional, Pacific time)</span></label>
+            <input
+              id="finish-by"
+              name="finish_by"
+              type="text"
+              placeholder="e.g. 4:00 PM or 16:00"
+              aria-describedby="finish-by-help"
+              autocomplete="off"
+            >
+            <small id="finish-by-help" class="field-help">Applies to all courses in America/Los_Angeles (Pacific time), including Scottsdale.</small>
+          </div>
+
+          <div id="form-error" class="inline-error" role="alert" hidden></div>
+
+          <button id="submit-btn" type="submit" class="primary-btn">Check weather</button>
+        </form>
+
+        <section class="ask-panel" aria-labelledby="ask-heading">
+          <h3 id="ask-heading">Ask the assistant <span class="experimental-tag">(experimental)</span></h3>
+          <p class="ask-note">Requires local Ollama, can be slow, and can time out. Does not change the form above.</p>
+          <form id="ask-form" novalidate>
+            <div class="field-group">
+              <label for="ask-prompt">Question</label>
+              <textarea
+                id="ask-prompt"
+                name="prompt"
+                rows="3"
+                maxlength="500"
+                placeholder="Compare my favorites tomorrow for 9 holes, finishing by 4 p.m."
+              ></textarea>
+            </div>
+            <div id="ask-status" class="ask-status" aria-live="polite" hidden></div>
+            <div id="ask-error" class="inline-error" role="alert" hidden></div>
+            <button id="ask-btn" type="submit" class="secondary-btn">Ask the assistant</button>
+          </form>
+        </section>
+      </section>
+
+      <section id="results-panel" class="panel results-panel" aria-labelledby="results-heading" aria-live="polite">
+        <h2 id="results-heading">Scorecard forecast</h2>
+        <p id="results-stale-note" class="stale-note" hidden>
+          Showing the last successful forecast check (not an answer to your latest question).
+        </p>
+        <div id="results-content" class="results-content">
+          <p class="muted">
+            Select 1 to 3 courses (or your saved favorites), pick a date, and check the best weather window.
+          </p>
+          <p class="defaults-note" id="defaults-note">
+            Default thresholds: 0.00 in rain, ≤20% rain probability, ≤15 mph average wind, ≤22 mph peak gusts (07:00–18:00 America/Los_Angeles).
+          </p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

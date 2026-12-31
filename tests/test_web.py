@@ -1,0 +1,809 @@
+"""Offline tests for the local FastAPI form-first web UI (Stage B)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from strands import Agent
+
+import agent
+from weather import WeatherError, load_courses
+from web import create_app
+
+
+def _make_hourly(
+    date: str,
+    *,
+    wind_mph: float = 6.0,
+    gust_mph: float = 10.0,
+    cloud_pct: float = 20.0,
+    precip_prob: float = 0.0,
+    precip_in: float = 0.0,
+    overrides: dict[int, dict[str, float]] | None = None,
+) -> list[dict[str, object]]:
+    hours: list[dict[str, object]] = []
+    for hour in range(24):
+        entry: dict[str, object] = {
+            "time": f"{date}T{hour:02d}:00",
+            "temperature_f": 68.0,
+            "wind_mph": wind_mph,
+            "wind_gust_mph": gust_mph,
+            "cloud_cover_pct": cloud_pct,
+            "precip_prob": precip_prob,
+            "precip_in": precip_in,
+        }
+        if overrides and hour in overrides:
+            entry.update(overrides[hour])
+        hours.append(entry)
+    return hours
+
+
+class WebAppTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.date = "2026-12-30"
+        self.real_catalog = load_courses(agent.DEFAULT_COURSES_PATH)
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmpdir.name)
+        self.saved_last_tool = agent._LAST_TOOL_RESULT
+        self.saved_last_fav = agent._LAST_FAVORITES_RESULT
+        agent._LAST_TOOL_RESULT = None
+        agent._LAST_FAVORITES_RESULT = None
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+        agent._LAST_TOOL_RESULT = self.saved_last_tool
+        agent._LAST_FAVORITES_RESULT = self.saved_last_fav
+
+    def _write_favorites(self, content: object) -> Path:
+        path = self.tmp_path / "favorites.json"
+        if isinstance(content, str):
+            path.write_text(content, encoding="utf-8")
+        else:
+            path.write_text(json.dumps(content), encoding="utf-8")
+        return path
+
+    def _make_fetch(self, by_id: dict[str, list[dict[str, object]]]):
+        calls: list[str] = []
+
+        def fake_fetch(course, start_date=None, end_date=None, **_kwargs):
+            calls.append(course["id"])
+            data = by_id.get(course["id"])
+            if data is None:
+                raise WeatherError(f"Open-Meteo HTTP 503 for course '{course['id']}': unavailable")
+            return data
+
+        return fake_fetch, calls
+
+    def test_index_serves_html_with_separate_ask_section_and_neutral_link_label(self) -> None:
+        app = create_app(favorites_path=self.tmp_path / "missing.json")
+        client = TestClient(app)
+        resp = client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("text/html", resp.headers["content-type"])
+        self.assertIn("Golf Weather Assistant", resp.text)
+        self.assertIn('id="ask-form"', resp.text)
+        self.assertIn("(experimental)", resp.text)
+        self.assertIn('id="ask-status"', resp.text)
+        self.assertIn('id="results-stale-note"', resp.text)
+        self.assertIn("Compare my favorites tomorrow for 9 holes, finishing by 4 p.m.", resp.text)
+
+        js_resp = client.get("/static/app.js")
+        self.assertEqual(js_resp.status_code, 200)
+        self.assertIn("Open tee-time page", js_resp.text)
+        self.assertIn("/api/ask", js_resp.text)
+
+    def test_courses_endpoint_reports_missing_empty_and_invalid_favorites_without_paths(self) -> None:
+        missing_path = self.tmp_path / "favorites.json"
+        client = TestClient(create_app(favorites_path=missing_path))
+        resp = client.get("/api/courses")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertFalse(body["favorites"]["configured"])
+        self.assertEqual(body["favorites"]["course_ids"], [])
+        self.assertIn("No favorites configured", body["favorites"]["error"])
+        self.assertNotIn(str(self.tmp_path), body["favorites"]["error"])
+        self.assertGreater(len(body["courses"]), 0)
+
+        empty_path = self._write_favorites([])
+        empty_body = TestClient(create_app(favorites_path=empty_path)).get("/api/courses").json()
+        self.assertFalse(empty_body["favorites"]["configured"])
+        self.assertIn("empty", empty_body["favorites"]["error"])
+        self.assertNotIn(str(self.tmp_path), empty_body["favorites"]["error"])
+
+        malformed_path = self._write_favorites("{not json")
+        bad_json_body = TestClient(create_app(favorites_path=malformed_path)).get("/api/courses").json()
+        self.assertFalse(bad_json_body["favorites"]["configured"])
+        self.assertIn("valid JSON", bad_json_body["favorites"]["error"])
+        self.assertNotIn(str(self.tmp_path), bad_json_body["favorites"]["error"])
+
+        unknown_path = self._write_favorites(["not-a-real-course-id"])
+        unknown_body = TestClient(create_app(favorites_path=unknown_path)).get("/api/courses").json()
+        self.assertFalse(unknown_body["favorites"]["configured"])
+        self.assertIn("unknown course ID", unknown_body["favorites"]["error"])
+        self.assertNotIn(str(self.tmp_path), unknown_body["favorites"]["error"])
+
+        over_path = self._write_favorites(
+            [
+                "balboa-park-golf-course",
+                "balboa-park-9-hole-course",
+                "mission-bay-golf-course",
+                "the-loma-club",
+            ]
+        )
+        over_body = TestClient(create_app(favorites_path=over_path)).get("/api/courses").json()
+        self.assertFalse(over_body["favorites"]["configured"])
+        self.assertIn("more than 3", over_body["favorites"]["error"])
+        self.assertNotIn(str(self.tmp_path), over_body["favorites"]["error"])
+
+    def test_single_course_and_named_comparison_match_cli_results(self) -> None:
+        forecasts = {
+            "balboa-park-golf-course": _make_hourly(self.date, wind_mph=5.0, gust_mph=8.0, cloud_pct=10.0),
+            "balboa-park-9-hole-course": _make_hourly(self.date, wind_mph=9.0, gust_mph=14.0, cloud_pct=40.0),
+        }
+        fake_fetch, calls = self._make_fetch(forecasts)
+        client = TestClient(create_app(favorites_path=self.tmp_path / "missing.json", fetch_fn=fake_fetch))
+
+        # Single course parity
+        web_single = client.post(
+            "/api/forecast",
+            json={
+                "mode": "courses",
+                "courses": ["balboa-park-golf-course"],
+                "date": self.date,
+                "holes": 9,
+                "finish_by": "4:00 PM",
+            },
+        )
+        self.assertEqual(web_single.status_code, 200)
+        ws = web_single.json()
+        self.assertEqual(ws["mode"], "single")
+        with patch("agent.fetch_forecast", side_effect=fake_fetch):
+            cli_single = agent.get_golf_weather(
+                course="balboa-park-golf-course",
+                date=self.date,
+                holes=9,
+                finish_by="4:00 PM",
+            )
+        self.assertEqual(ws["course_id"], cli_single["course_id"])
+        self.assertEqual(ws["status"], cli_single["status"])
+        self.assertEqual(ws["windows"][0]["start_time"], cli_single["windows"][0]["start_time"])
+        self.assertEqual(ws["windows"][0]["end_time"], cli_single["windows"][0]["end_time"])
+        self.assertEqual(ws["windows"][0]["qualified"], cli_single["windows"][0]["qualified"])
+        self.assertEqual(
+            ws["booking_links"],
+            agent.enrich_booking_links(cli_single, catalog=self.real_catalog),
+        )
+
+        # Named comparison parity
+        web_cmp = client.post(
+            "/api/forecast",
+            json={
+                "mode": "courses",
+                "courses": ["balboa-park-9-hole-course", "balboa-park-golf-course"],
+                "date": self.date,
+                "holes": 9,
+                "finish_by": "4:00 PM",
+            },
+        )
+        self.assertEqual(web_cmp.status_code, 200)
+        wc = web_cmp.json()
+        with patch("agent.fetch_forecast", side_effect=fake_fetch):
+            cli_cmp = agent.compare_golf_weather(
+                courses=["balboa-park-9-hole-course", "balboa-park-golf-course"],
+                date=self.date,
+                holes=9,
+                finish_by="4:00 PM",
+            )
+        self.assertEqual(wc["status"], cli_cmp["status"])
+        self.assertEqual(wc["winner"], cli_cmp["winner"])
+        self.assertEqual(
+            [c["course_id"] for c in wc["ranked_courses"]],
+            [c["course_id"] for c in cli_cmp["ranked_courses"]],
+        )
+        self.assertEqual(
+            [(c["best_window"]["start_time"], c["best_window"]["end_time"]) for c in wc["ranked_courses"]],
+            [(c["best_window"]["start_time"], c["best_window"]["end_time"]) for c in cli_cmp["ranked_courses"]],
+        )
+        self.assertEqual(
+            wc["booking_links"],
+            agent.enrich_booking_links(cli_cmp, catalog=self.real_catalog),
+        )
+        self.assertGreater(len(calls), 0)
+
+    def test_balboa_ids_preserve_exact_distinct_urls_and_no_url_course_omits_link(self) -> None:
+        custom_catalog = [
+            *self.real_catalog,
+            {
+                "id": "fixture-no-url",
+                "name": "Fixture No URL Club",
+                "aliases": [],
+                "location": "San Diego, CA",
+                "latitude": 32.7,
+                "longitude": -117.1,
+                "timezone": "America/Los_Angeles",
+                "verified": True,
+            },
+        ]
+        catalog_path = self.tmp_path / "courses.json"
+        catalog_path.write_text(json.dumps(custom_catalog), encoding="utf-8")
+
+        forecasts = {
+            "balboa-park-golf-course": _make_hourly(self.date, wind_mph=5.0, gust_mph=8.0),
+            "balboa-park-9-hole-course": _make_hourly(self.date, wind_mph=6.0, gust_mph=9.0),
+            "fixture-no-url": _make_hourly(self.date, wind_mph=7.0, gust_mph=10.0),
+        }
+        fake_fetch, _ = self._make_fetch(forecasts)
+        client = TestClient(
+            create_app(
+                courses_path=catalog_path,
+                favorites_path=self.tmp_path / "missing.json",
+                fetch_fn=fake_fetch,
+            )
+        )
+
+        resp = client.post(
+            "/api/forecast",
+            json={
+                "mode": "courses",
+                "courses": [
+                    "balboa-park-golf-course",
+                    "balboa-park-9-hole-course",
+                    "fixture-no-url",
+                ],
+                "date": self.date,
+                "holes": 9,
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        links = {item["course_id"]: item for item in resp.json()["booking_links"]}
+        self.assertEqual(
+            links["balboa-park-golf-course"]["url"],
+            "https://foreupsoftware.com/index.php/booking/19348/1470#/teetimes",
+        )
+        self.assertEqual(links["balboa-park-golf-course"]["course"], "Balboa Park Golf Course")
+        self.assertEqual(
+            links["balboa-park-9-hole-course"]["url"],
+            "https://www.sandiego.gov/park-and-recreation/golf/bpgolf",
+        )
+        self.assertEqual(links["balboa-park-9-hole-course"]["course"], "Balboa Park 9-Hole Course")
+        self.assertNotIn("fixture-no-url", links)
+
+    def test_favorites_flow_and_missing_favorites_zero_fetches(self) -> None:
+        forecasts = {
+            "mission-bay-golf-course": _make_hourly(self.date, wind_mph=6.0, gust_mph=10.0),
+            "the-loma-club": _make_hourly(self.date, wind_mph=4.0, gust_mph=7.0),
+        }
+        fake_fetch, calls = self._make_fetch(forecasts)
+
+        missing_client = TestClient(
+            create_app(favorites_path=self.tmp_path / "missing.json", fetch_fn=fake_fetch)
+        )
+        missing_resp = missing_client.post(
+            "/api/forecast",
+            json={"mode": "favorites", "date": self.date, "holes": 9},
+        )
+        self.assertEqual(missing_resp.status_code, 400)
+        self.assertEqual(calls, [])
+
+        fav_path = self._write_favorites(["mission-bay-golf-course", "the-loma-club"])
+        fav_client = TestClient(create_app(favorites_path=fav_path, fetch_fn=fake_fetch))
+        fav_resp = fav_client.post(
+            "/api/forecast",
+            json={"mode": "favorites", "date": self.date, "holes": 9, "finish_by": "16:00"},
+        )
+        self.assertEqual(fav_resp.status_code, 200)
+        body = fav_resp.json()
+        self.assertTrue(body["is_favorites"])
+        self.assertEqual(body["status"], "ok")
+        self.assertEqual(body["winner"], "The Loma Club")
+        self.assertEqual(
+            set(calls),
+            {"mission-bay-golf-course", "the-loma-club"},
+        )
+
+    def test_fallback_fitting_cutoff_and_bad_input_and_forecast_failure(self) -> None:
+        fallback_hours = _make_hourly(self.date, wind_mph=18.0, gust_mph=26.0, precip_prob=40.0)
+        fake_fetch, calls = self._make_fetch({"balboa-park-9-hole-course": fallback_hours})
+        client = TestClient(create_app(favorites_path=self.tmp_path / "missing.json", fetch_fn=fake_fetch))
+
+        fb_resp = client.post(
+            "/api/forecast",
+            json={
+                "mode": "courses",
+                "courses": ["balboa-park-9-hole-course"],
+                "date": self.date,
+                "holes": 9,
+                "finish_by": "16:00",
+            },
+        )
+        self.assertEqual(fb_resp.status_code, 200)
+        fb = fb_resp.json()
+        self.assertEqual(fb["status"], "fallback")
+        self.assertFalse(fb["fallback"]["window"]["qualified"])
+        self.assertLessEqual(fb["fallback"]["window"]["end_time"], f"{self.date}T16:00:00-08:00")
+        self.assertTrue(fb["booking_links"][0]["is_fallback"])
+
+        # Bad inputs trigger zero new fetches
+        before_bad = len(calls)
+        for bad_payload in (
+            {"mode": "courses", "courses": [], "date": self.date, "holes": 9},
+            {"mode": "courses", "courses": ["balboa-park-9-hole-course"], "date": "next Friday", "holes": 9},
+            {"mode": "courses", "courses": ["balboa-park-9-hole-course"], "date": self.date, "holes": 12},
+            {"mode": "courses", "courses": ["balboa-park-9-hole-course"], "date": self.date, "holes": 9, "finish_by": "before dark"},
+            {"mode": "courses", "courses": ["https://example.com"], "date": self.date, "holes": 9},
+        ):
+            r = client.post("/api/forecast", json=bad_payload)
+            self.assertEqual(r.status_code, 400, msg=str(bad_payload))
+        self.assertEqual(len(calls), before_bad)
+
+        # Forecast failure returns clean 502 with no trace
+        fail_resp = client.post(
+            "/api/forecast",
+            json={"mode": "courses", "courses": ["mission-bay-golf-course"], "date": self.date, "holes": 9},
+        )
+        self.assertEqual(fail_resp.status_code, 502)
+        self.assertIn("Unable to fetch forecast data", fail_resp.json()["error"])
+        self.assertNotIn("Traceback", fail_resp.text)
+
+    def test_independent_requests_do_not_leak_state_or_mutate_cli_globals(self) -> None:
+        forecasts = {
+            "balboa-park-golf-course": _make_hourly(self.date, wind_mph=5.0, gust_mph=8.0),
+            "mission-bay-golf-course": _make_hourly(self.date, wind_mph=6.0, gust_mph=9.0),
+        }
+        fake_fetch, _ = self._make_fetch(forecasts)
+        client = TestClient(create_app(favorites_path=self.tmp_path / "missing.json", fetch_fn=fake_fetch))
+
+        r1 = client.post(
+            "/api/forecast",
+            json={"mode": "courses", "courses": ["balboa-park-golf-course"], "date": self.date, "holes": 9},
+        ).json()
+        r2 = client.post(
+            "/api/forecast",
+            json={"mode": "courses", "courses": ["mission-bay-golf-course"], "date": self.date, "holes": 9},
+        ).json()
+
+        self.assertEqual(r1["course_id"], "balboa-park-golf-course")
+        self.assertEqual(r2["course_id"], "mission-bay-golf-course")
+        self.assertEqual([b["course_id"] for b in r1["booking_links"]], ["balboa-park-golf-course"])
+        self.assertEqual([b["course_id"] for b in r2["booking_links"]], ["mission-bay-golf-course"])
+        self.assertIsNone(agent._LAST_TOOL_RESULT)
+        self.assertIsNone(agent._LAST_FAVORITES_RESULT)
+
+
+class _StubStreamingModel:
+    """Minimal Strands-compatible streaming model for testing real @tool capture."""
+
+    stateful = False
+
+    def __init__(
+        self,
+        tool_call: tuple[str, dict[str, object], str] | None,
+        *,
+        final_text: str = "Done.",
+        raise_exc: Exception | None = None,
+    ) -> None:
+        self.tool_call = tool_call
+        self.final_text = final_text
+        self.raise_exc = raise_exc
+        self.turn = 0
+        self.config: dict[str, object] = {}
+
+    def get_config(self) -> dict[str, object]:
+        return self.config
+
+    def update_config(self, **kwargs: object) -> None:
+        self.config.update(kwargs)
+
+    async def stream(
+        self,
+        messages: object,
+        tool_specs: object = None,
+        system_prompt: object = None,
+        *,
+        tool_choice: object = None,
+        **kwargs: object,
+    ):
+        if self.raise_exc is not None:
+            raise self.raise_exc
+        self.turn += 1
+        if self.turn == 1 and self.tool_call is not None:
+            name, tool_input, tool_id = self.tool_call
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockStart": {"start": {"toolUse": {"toolUseId": tool_id, "name": name}}}}
+            yield {"contentBlockDelta": {"delta": {"toolUse": {"input": json.dumps(tool_input)}}}}
+            yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "tool_use"}}
+        else:
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockStart": {"start": {}}}
+            yield {"contentBlockDelta": {"delta": {"text": self.final_text}}}
+            yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "end_turn"}}
+
+
+class RequestScopedCaptureTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.date = "2026-12-30"
+        self.saved_last_tool = agent._LAST_TOOL_RESULT
+        self.saved_last_fav = agent._LAST_FAVORITES_RESULT
+        agent._LAST_TOOL_RESULT = None
+        agent._LAST_FAVORITES_RESULT = None
+
+    def tearDown(self) -> None:
+        agent._LAST_TOOL_RESULT = self.saved_last_tool
+        agent._LAST_FAVORITES_RESULT = self.saved_last_fav
+
+    def _make_real_agent(
+        self,
+        tool_call: tuple[str, dict[str, object], str] | None,
+        *,
+        final_text: str = "Done.",
+        raise_exc: Exception | None = None,
+    ) -> Agent:
+        return Agent(
+            model=_StubStreamingModel(tool_call, final_text=final_text, raise_exc=raise_exc),
+            tools=[agent.get_golf_weather, agent.compare_golf_weather],
+            callback_handler=None,
+        )
+
+    def test_independent_requests_failure_then_success_and_no_tool_call(self) -> None:
+        forecasts = {
+            "balboa-park-golf-course": _make_hourly(self.date, wind_mph=5.0, gust_mph=8.0),
+            "mission-bay-golf-course": _make_hourly(self.date, wind_mph=6.0, gust_mph=9.0),
+        }
+
+        def fake_fetch(course, start_date=None, end_date=None, **_kwargs):
+            cid = course["id"]
+            if cid not in forecasts:
+                raise WeatherError(f"Open-Meteo HTTP 503 for course '{cid}': down")
+            return forecasts[cid]
+
+        with patch("agent.fetch_forecast", side_effect=fake_fetch):
+            # Request 1: Balboa Park Golf Course
+            with patch(
+                "agent.build_agent",
+                return_value=self._make_real_agent(
+                    ("get_golf_weather", {"course": "balboa-park-golf-course", "date": self.date, "holes": 9}, "t1")
+                ),
+            ):
+                r1 = agent.run_agent_request("Check Balboa 18")
+
+            # Request 2: Mission Bay Golf Course
+            with patch(
+                "agent.build_agent",
+                return_value=self._make_real_agent(
+                    ("get_golf_weather", {"course": "mission-bay-golf-course", "date": self.date, "holes": 9}, "t2")
+                ),
+            ):
+                r2 = agent.run_agent_request("Check Mission Bay")
+
+            # Request 3: tool failure (WeatherError) followed by Request 4: success
+            with patch(
+                "agent.build_agent",
+                return_value=self._make_real_agent(
+                    ("get_golf_weather", {"course": "the-loma-club", "date": self.date, "holes": 9}, "t3"),
+                    final_text="Forecast unavailable.",
+                ),
+            ):
+                r3 = agent.run_agent_request("Check Loma")
+
+            with patch(
+                "agent.build_agent",
+                return_value=self._make_real_agent(
+                    ("get_golf_weather", {"course": "balboa-park-golf-course", "date": self.date, "holes": 9}, "t4")
+                ),
+            ):
+                r4 = agent.run_agent_request("Check Balboa 18 again")
+
+            # Request 5: model never calls a tool
+            with patch(
+                "agent.build_agent",
+                return_value=self._make_real_agent(None, final_text="Which course would you like?"),
+            ):
+                r5 = agent.run_agent_request("When should I play?")
+
+        self.assertEqual(r1["last_tool_result"]["course_id"], "balboa-park-golf-course")
+        self.assertEqual(r2["last_tool_result"]["course_id"], "mission-bay-golf-course")
+        self.assertIsNone(r3["last_tool_result"])
+        self.assertEqual(r4["last_tool_result"]["course_id"], "balboa-park-golf-course")
+        self.assertIsNone(r5["last_tool_result"])
+        self.assertEqual(r5["response_text"], "Which course would you like?")
+        self.assertIsNone(agent._LAST_TOOL_RESULT)
+        self.assertIsNone(agent._LAST_FAVORITES_RESULT)
+        self.assertIsNone(agent._CAPTURE_CTX.get())
+
+    def test_overlapping_concurrent_requests_stay_isolated_and_reset_on_error(self) -> None:
+        barrier = threading.Barrier(2, timeout=5.0)
+        results: dict[str, dict[str, object]] = {}
+        errors: list[Exception] = []
+
+        def fake_fetch(course, start_date=None, end_date=None, **_kwargs):
+            barrier.wait()
+            return _make_hourly(self.date, wind_mph=5.0, gust_mph=8.0)
+
+        def worker(key: str, course_id: str) -> None:
+            try:
+                stub = self._make_real_agent(
+                    ("get_golf_weather", {"course": course_id, "date": self.date, "holes": 9}, f"t-{key}")
+                )
+                with patch("agent.build_agent", return_value=stub):
+                    results[key] = agent.run_agent_request(f"Check {course_id}")
+            except Exception as exc:  # pragma: no cover - surfaced by assertEqual below
+                errors.append(exc)
+
+        with patch("agent.fetch_forecast", side_effect=fake_fetch):
+            t1 = threading.Thread(target=worker, args=("a", "balboa-park-golf-course"))
+            t2 = threading.Thread(target=worker, args=("b", "balboa-park-9-hole-course"))
+            t1.start()
+            t2.start()
+            t1.join(timeout=10.0)
+            t2.join(timeout=10.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(results["a"]["last_tool_result"]["course_id"], "balboa-park-golf-course")
+        self.assertEqual(results["b"]["last_tool_result"]["course_id"], "balboa-park-9-hole-course")
+        self.assertEqual(
+            agent.enrich_booking_links(results["a"]["last_tool_result"])[0]["course_id"],
+            "balboa-park-golf-course",
+        )
+        self.assertEqual(
+            agent.enrich_booking_links(results["b"]["last_tool_result"])[0]["course_id"],
+            "balboa-park-9-hole-course",
+        )
+        self.assertIsNone(agent._LAST_TOOL_RESULT)
+        self.assertIsNone(agent._LAST_FAVORITES_RESULT)
+
+        # Verify ContextVar resets even when model raises
+        raising_agent = self._make_real_agent(None, raise_exc=RuntimeError("boom"))
+        with patch("agent.build_agent", return_value=raising_agent):
+            with self.assertRaises(RuntimeError):
+                agent.run_agent_request("Will fail")
+        self.assertIsNone(agent._CAPTURE_CTX.get())
+        self.assertIsNone(agent._LAST_TOOL_RESULT)
+        self.assertIsNone(agent._LAST_FAVORITES_RESULT)
+
+
+class AskEndpointTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.date = "2026-12-30"
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmpdir.name)
+        self.forecasts = {
+            "balboa-park-golf-course": _make_hourly(self.date, wind_mph=5.0, gust_mph=8.0),
+            "mission-bay-golf-course": _make_hourly(self.date, wind_mph=7.0, gust_mph=11.0),
+        }
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def _fake_fetch(self, course, start_date=None, end_date=None, **_kwargs):
+        return self.forecasts[course["id"]]
+
+    def test_empty_prompt_and_server_controlled_ollama_config(self) -> None:
+        seen_kwargs: dict[str, object] = {}
+
+        def fake_ask(prompt, *, model_id=None, host=None):
+            seen_kwargs["prompt"] = prompt
+            seen_kwargs["model_id"] = model_id
+            seen_kwargs["host"] = host
+            return {
+                "response_text": "No tool needed https://evil.example/book",
+                "last_tool_result": None,
+                "last_favorites_result": None,
+            }
+
+        client = TestClient(
+            create_app(
+                favorites_path=self.tmp_path / "missing.json",
+                fetch_fn=self._fake_fetch,
+                ask_fn=fake_ask,
+                ollama_host="http://127.0.0.1:11434",
+                ollama_model="qwen3:4b",
+            )
+        )
+
+        self.assertEqual(client.post("/api/ask", json={"prompt": "   "}).status_code, 400)
+        self.assertEqual(client.post("/api/ask", json={"prompt": "a" * 501}).status_code, 400)
+
+        # Caller-supplied host/model must be ignored; model-written URL must never become a booking link.
+        resp = client.post(
+            "/api/ask",
+            json={
+                "prompt": "Which course?",
+                "host": "https://attacker.example",
+                "model": "evil-model",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["mode"], "ask_reply")
+        self.assertEqual(body["status"], "no_tool_result")
+        self.assertEqual(body["booking_links"], [])
+        self.assertEqual(seen_kwargs["host"], "http://127.0.0.1:11434")
+        self.assertEqual(seen_kwargs["model_id"], "qwen3:4b")
+
+    def test_ask_returns_structured_scorecard_with_verified_booking_links(self) -> None:
+        captured, _ = agent.run_single_course_forecast(
+            course="balboa-park-golf-course",
+            date=self.date,
+            holes=9,
+            finish_by="4:00 PM",
+            fetch_fn=self._fake_fetch,
+        )
+
+        def fake_ask(prompt, *, model_id=None, host=None):
+            return {
+                "response_text": "Play Balboa Park Golf Course. Book at https://evil.example/fake",
+                "last_tool_result": captured,
+                "last_favorites_result": None,
+            }
+
+        client = TestClient(
+            create_app(
+                favorites_path=self.tmp_path / "missing.json",
+                fetch_fn=self._fake_fetch,
+                ask_fn=fake_ask,
+            )
+        )
+        resp = client.post("/api/ask", json={"prompt": "Check Balboa Park 18 for 9 holes"})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["mode"], "single")
+        self.assertEqual(body["course_id"], "balboa-park-golf-course")
+        self.assertEqual(len(body["booking_links"]), 1)
+        self.assertEqual(
+            body["booking_links"][0]["url"],
+            "https://foreupsoftware.com/index.php/booking/19348/1470#/teetimes",
+        )
+
+    def test_ollama_unavailable_timeout_and_form_still_works(self) -> None:
+        def unavailable_ask(prompt, *, model_id=None, host=None):
+            raise ConnectionError("Connection refused: http://127.0.0.1:11434")
+
+        client = TestClient(
+            create_app(
+                favorites_path=self.tmp_path / "missing.json",
+                fetch_fn=self._fake_fetch,
+                ask_fn=unavailable_ask,
+            )
+        )
+        ask_resp = client.post("/api/ask", json={"prompt": "Check Balboa Park 18"})
+        self.assertEqual(ask_resp.status_code, 503)
+        self.assertIn("without Ollama", ask_resp.json()["error"])
+        self.assertNotIn("Traceback", ask_resp.text)
+
+        # Structured forecast form still works when Ollama is unavailable.
+        form_resp = client.post(
+            "/api/forecast",
+            json={"mode": "courses", "courses": ["balboa-park-golf-course"], "date": self.date, "holes": 9},
+        )
+        self.assertEqual(form_resp.status_code, 200)
+        self.assertEqual(form_resp.json()["course_id"], "balboa-park-golf-course")
+
+        # Bounded timeout returns 504 promptly.
+        def slow_ask(prompt, *, model_id=None, host=None):
+            time.sleep(0.5)
+            return {"response_text": "late", "last_tool_result": None, "last_favorites_result": None}
+
+        timeout_client = TestClient(
+            create_app(
+                favorites_path=self.tmp_path / "missing.json",
+                fetch_fn=self._fake_fetch,
+                ask_fn=slow_ask,
+                ask_timeout_seconds=0.05,
+            )
+        )
+        timeout_resp = timeout_client.post("/api/ask", json={"prompt": "Slow question"})
+        self.assertEqual(timeout_resp.status_code, 504)
+        self.assertIn("timed out", timeout_resp.json()["error"])
+
+    def test_ask_tool_forecast_failure_is_sanitized(self) -> None:
+        def error_ask(prompt, *, model_id=None, host=None):
+            return {
+                "response_text": "Sorry.",
+                "last_tool_result": {"error": "Open-Meteo HTTP 503 for course 'balboa-park-golf-course': down"},
+                "last_favorites_result": None,
+            }
+
+        client = TestClient(
+            create_app(
+                favorites_path=self.tmp_path / "missing.json",
+                fetch_fn=self._fake_fetch,
+                ask_fn=error_ask,
+            )
+        )
+        resp = client.post("/api/ask", json={"prompt": "Check Balboa"})
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("Unable to fetch forecast data", resp.json()["error"])
+        self.assertNotIn("Traceback", resp.text)
+
+    def test_single_flight_ask_guard_holds_until_worker_exits_and_releases_on_error(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        exited = threading.Event()
+        call_count = 0
+        count_lock = threading.Lock()
+        mode = {"value": "block"}
+
+        def guarded_ask(prompt, *, model_id=None, host=None):
+            nonlocal call_count
+            with count_lock:
+                call_count += 1
+            if mode["value"] == "block":
+                started.set()
+                release.wait(timeout=5.0)
+                exited.set()
+                return {
+                    "response_text": "Finished late.",
+                    "last_tool_result": None,
+                    "last_favorites_result": None,
+                }
+            if mode["value"] == "error":
+                raise RuntimeError("transient worker failure")
+            return {
+                "response_text": "Recovered cleanly.",
+                "last_tool_result": None,
+                "last_favorites_result": None,
+            }
+
+        client = TestClient(
+            create_app(
+                favorites_path=self.tmp_path / "missing.json",
+                fetch_fn=self._fake_fetch,
+                ask_fn=guarded_ask,
+                ask_timeout_seconds=0.05,
+            )
+        )
+
+        # 1. First Ask times out with 504 while worker is still blocked.
+        r1 = client.post("/api/ask", json={"prompt": "First slow request"})
+        self.assertEqual(r1.status_code, 504)
+        self.assertTrue(started.is_set())
+        self.assertFalse(exited.is_set())
+
+        # 2. Retry while worker is still running is rejected immediately without starting a second worker.
+        r2 = client.post("/api/ask", json={"prompt": "Overlapping retry"})
+        self.assertEqual(r2.status_code, 409)
+        self.assertEqual(
+            r2.json()["error"],
+            "The previous request is still running. Wait a moment, or use Check weather.",
+        )
+        self.assertEqual(call_count, 1)
+
+        # 3. Check weather (structured forecast form) stays independent while Ask is busy.
+        form_resp = client.post(
+            "/api/forecast",
+            json={"mode": "courses", "courses": ["balboa-park-golf-course"], "date": self.date, "holes": 9},
+        )
+        self.assertEqual(form_resp.status_code, 200)
+        self.assertEqual(form_resp.json()["course_id"], "balboa-park-golf-course")
+
+        # 4. Release the blocked worker and confirm a new Ask can succeed once it exits.
+        mode["value"] = "ok"
+        release.set()
+        self.assertTrue(exited.wait(timeout=5.0))
+        r3 = client.post("/api/ask", json={"prompt": "After exit"})
+        self.assertEqual(r3.status_code, 200)
+        self.assertEqual(r3.json()["message"], "Recovered cleanly.")
+        self.assertEqual(call_count, 2)
+
+        # 5. Worker error releases the guard so a subsequent Ask succeeds.
+        mode["value"] = "error"
+        r4 = client.post("/api/ask", json={"prompt": "Trigger error"})
+        self.assertEqual(r4.status_code, 502)
+        mode["value"] = "ok"
+        r5 = client.post("/api/ask", json={"prompt": "After error"})
+        self.assertEqual(r5.status_code, 200)
+        self.assertEqual(r5.json()["message"], "Recovered cleanly.")
+        self.assertEqual(call_count, 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
