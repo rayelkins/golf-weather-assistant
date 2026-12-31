@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from strands import Agent
 
 import agent
-from weather import WeatherError, load_courses
+from weather import DEFAULT_TIMEZONE, WeatherError, load_courses, normalize_open_meteo_hourly
 from web import create_app
 
 
@@ -803,6 +803,311 @@ class AskEndpointTests(unittest.TestCase):
         self.assertEqual(r5.status_code, 200)
         self.assertEqual(r5.json()["message"], "Recovered cleanly.")
         self.assertEqual(call_count, 4)
+
+
+class SavedRoundEndpointTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.date = "2027-01-02"
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmpdir.name)
+        self.saved_round_path = self.tmp_path / "saved_round.json"
+        self.favorites_path = self.tmp_path / "favorites.json"
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def _make_client(self, fetch_fn) -> TestClient:
+        app = create_app(
+            courses_path=agent.DEFAULT_COURSES_PATH,
+            favorites_path=self.favorites_path,
+            saved_round_path=self.saved_round_path,
+            fetch_fn=fetch_fn,
+        )
+        return TestClient(app)
+
+    def _make_api_payload(self, null_overrides: dict[int, dict[str, object]] | None = None) -> dict[str, object]:
+        hours = range(7, 19)
+        null_overrides = null_overrides or {}
+        return {
+            "timezone": DEFAULT_TIMEZONE,
+            "hourly_units": {
+                "temperature_2m": "°F",
+                "wind_speed_10m": "mph",
+                "wind_gusts_10m": "mph",
+                "cloud_cover": "%",
+                "precipitation_probability": "%",
+                "precipitation": "inch",
+            },
+            "hourly": {
+                "time": [f"{self.date}T{h:02d}:00" for h in hours],
+                "temperature_2m": [null_overrides.get(h, {}).get("temperature_2m", 68.0) for h in hours],
+                "wind_speed_10m": [null_overrides.get(h, {}).get("wind_speed_10m", 6.0) for h in hours],
+                "wind_gusts_10m": [null_overrides.get(h, {}).get("wind_gusts_10m", 10.0) for h in hours],
+                "cloud_cover": [null_overrides.get(h, {}).get("cloud_cover", 15.0) for h in hours],
+                "precipitation_probability": [
+                    null_overrides.get(h, {}).get("precipitation_probability", 5.0) for h in hours
+                ],
+                "precipitation": [null_overrides.get(h, {}).get("precipitation", 0.0) for h in hours],
+            },
+        }
+
+    def test_index_contains_separate_saved_round_panel(self) -> None:
+        client = self._make_client(lambda *a, **kw: _make_hourly(self.date))
+        resp = client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.text
+        self.assertIn('id="saved-round-panel"', html)
+        self.assertIn('id="saved-round-feedback"', html)
+        self.assertIn('id="results-content"', html)
+        # Ensure saved-round-panel sits outside results-content and ask-form.
+        self.assertLess(html.index('id="saved-round-panel"'), html.index('id="results-panel"'))
+
+    def test_get_saved_round_missing_valid_and_corrupted_without_path_leak(self) -> None:
+        client = self._make_client(lambda *a, **kw: _make_hourly(self.date))
+
+        missing = client.get("/api/saved-round")
+        self.assertEqual(missing.status_code, 200)
+        self.assertEqual(missing.json(), {"saved": False, "round": None, "error": None})
+
+        # Corrupted JSON must not leak the temp filesystem path.
+        self.saved_round_path.write_text("{bad json", encoding="utf-8")
+        corrupt = client.get("/api/saved-round")
+        self.assertEqual(corrupt.status_code, 200)
+        body = corrupt.json()
+        self.assertFalse(body["saved"])
+        self.assertIsNone(body["round"])
+        self.assertIsNotNone(body["error"])
+        self.assertNotIn(str(self.tmp_path), body["error"])
+
+        # Recheck on invalid file returns 400 and skips fetch.
+        calls: list[str] = []
+        client_spy = self._make_client(lambda *a, **kw: (calls.append("fetch"), _make_hourly(self.date))[1])
+        recheck_bad = client_spy.post("/api/saved-round/recheck")
+        self.assertEqual(recheck_bad.status_code, 400)
+        self.assertNotIn(str(self.tmp_path), recheck_bad.json()["error"])
+        self.assertEqual(calls, [])
+
+    def test_post_saved_round_strict_schema_and_canonical_course_id(self) -> None:
+        client = self._make_client(lambda *a, **kw: _make_hourly(self.date))
+
+        # Missing required fields (holes / start_time) rejected with 422.
+        r_missing_holes = client.post(
+            "/api/saved-round",
+            json={"course_id": "torrey-pines-south", "date": self.date, "start_time": "10:00"},
+        )
+        self.assertEqual(r_missing_holes.status_code, 422)
+
+        r_missing_start = client.post(
+            "/api/saved-round",
+            json={"course_id": "torrey-pines-south", "date": self.date, "holes": 9},
+        )
+        self.assertEqual(r_missing_start.status_code, 422)
+
+        # Unexpected browser-supplied weather fields rejected with 422.
+        for extra_field, extra_val in [
+            ("metrics", {"total_precip_in": 0.0}),
+            ("qualified", True),
+            ("end_time", f"{self.date}T12:00:00-08:00"),
+            ("preferences", {"max_wind_mph": 50.0}),
+        ]:
+            r_extra = client.post(
+                "/api/saved-round",
+                json={
+                    "course_id": "torrey-pines-south",
+                    "date": self.date,
+                    "holes": 9,
+                    "start_time": "10:00",
+                    extra_field: extra_val,
+                },
+            )
+            self.assertEqual(r_extra.status_code, 422, f"Expected 422 for extra field {extra_field}")
+
+        # Display name / alias rejected because canonical course_id is required.
+        r_alias = client.post(
+            "/api/saved-round",
+            json={
+                "course_id": "Torrey Pines South",
+                "date": self.date,
+                "holes": 9,
+                "start_time": "10:00",
+            },
+        )
+        self.assertEqual(r_alias.status_code, 400)
+
+        # Valid save succeeds and GET returns it.
+        r_ok = client.post(
+            "/api/saved-round",
+            json={
+                "course_id": "torrey-pines-south",
+                "date": self.date,
+                "holes": 9,
+                "start_time": "10:00",
+                "finish_by": "16:00",
+            },
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        saved_body = r_ok.json()
+        self.assertTrue(saved_body["saved"])
+        self.assertEqual(saved_body["round"]["course_id"], "torrey-pines-south")
+        self.assertEqual(saved_body["round"]["start_time"], f"{self.date}T10:00:00-08:00")
+        self.assertEqual(saved_body["round"]["end_time"], f"{self.date}T12:00:00-08:00")
+        self.assertEqual(saved_body["round"]["finish_by"], "16:00")
+
+        r_get = client.get("/api/saved-round")
+        self.assertEqual(r_get.status_code, 200)
+        self.assertTrue(r_get.json()["saved"])
+        self.assertEqual(r_get.json()["round"]["start_time"], f"{self.date}T10:00:00-08:00")
+
+    def test_failed_replacement_preserves_previous_saved_round_on_disk(self) -> None:
+        # Initial save succeeds for 10:00-12:00.
+        client_ok = self._make_client(lambda *a, **kw: _make_hourly(self.date))
+        r1 = client_ok.post(
+            "/api/saved-round",
+            json={
+                "course_id": "torrey-pines-south",
+                "date": self.date,
+                "holes": 9,
+                "start_time": "10:00",
+            },
+        )
+        self.assertEqual(r1.status_code, 200)
+        original_bytes = self.saved_round_path.read_bytes()
+
+        # Attempt to replace with Balboa 10:00-12:00 where rain hits trailing hour 12:00,
+        # while 13:00-15:00 is completely dry and still qualifies.
+        changed_day = _make_hourly(self.date, overrides={12: {"precip_in": 0.12}})
+        client_changed = self._make_client(lambda *a, **kw: changed_day)
+        r_replace = client_changed.post(
+            "/api/saved-round",
+            json={
+                "course_id": "balboa-park-golf-course",
+                "date": self.date,
+                "holes": 9,
+                "start_time": "10:00",
+            },
+        )
+        self.assertEqual(r_replace.status_code, 400)
+        self.assertIn("does not qualify", r_replace.json()["error"])
+        # Exact previous saved round must remain intact on disk.
+        self.assertEqual(self.saved_round_path.read_bytes(), original_bytes)
+
+    def test_recheck_outcomes_including_null_incomplete_and_missing(self) -> None:
+        # 1. Missing file returns 404 with zero fetches.
+        fetch_calls: list[str] = []
+        client_missing = self._make_client(
+            lambda *a, **kw: (fetch_calls.append("fetch"), _make_hourly(self.date))[1]
+        )
+        r_missing = client_missing.post("/api/saved-round/recheck")
+        self.assertEqual(r_missing.status_code, 404)
+        self.assertEqual(fetch_calls, [])
+
+        # Save 10:00-12:00 (9 holes).
+        client_save = self._make_client(lambda *a, **kw: _make_hourly(self.date))
+        self.assertEqual(
+            client_save.post(
+                "/api/saved-round",
+                json={
+                    "course_id": "torrey-pines-south",
+                    "date": self.date,
+                    "holes": 9,
+                    "start_time": "10:00",
+                },
+            ).status_code,
+            200,
+        )
+
+        # 2. Still qualifies.
+        r_ok = client_save.post("/api/saved-round/recheck")
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(r_ok.json()["status"], "still_qualifies")
+
+        # 3. No longer qualifies (trailing precip hour 12:00) without substituting 13:00-15:00.
+        client_rain = self._make_client(
+            lambda *a, **kw: _make_hourly(self.date, overrides={12: {"precip_in": 0.05}})
+        )
+        r_fail = client_rain.post("/api/saved-round/recheck")
+        self.assertEqual(r_fail.status_code, 200)
+        fail_body = r_fail.json()
+        self.assertEqual(fail_body["status"], "no_longer_qualifies")
+        self.assertEqual(fail_body["start_time"], f"{self.date}T10:00:00-08:00")
+        self.assertEqual(fail_body["end_time"], f"{self.date}T12:00:00-08:00")
+        self.assertTrue(any("ending 12:00" in reason for reason in fail_body["reasons"]))
+
+        # 4. Forecast unavailable (WeatherError) returns sanitized 502.
+        def fail_fetch(*a, **kw):
+            raise WeatherError("Open-Meteo HTTP 503 internal detail")
+
+        client_unavail = self._make_client(fail_fetch)
+        r_unavail = client_unavail.post("/api/saved-round/recheck")
+        self.assertEqual(r_unavail.status_code, 502)
+        self.assertEqual(r_unavail.json()["status"], "forecast_unavailable")
+        self.assertNotIn("503", r_unavail.json()["error"])
+
+        # 5. Forecast incomplete from API null passed through real normalizer.
+        null_normalized = normalize_open_meteo_hourly(
+            self._make_api_payload(
+                null_overrides={
+                    10: {"wind_speed_10m": None, "precipitation_probability": None},
+                    12: {"precipitation": None},
+                }
+            )
+        )
+        client_null = self._make_client(lambda *a, **kw: null_normalized)
+        r_inc = client_null.post("/api/saved-round/recheck")
+        self.assertEqual(r_inc.status_code, 200)
+        inc_body = r_inc.json()
+        self.assertEqual(inc_body["status"], "forecast_incomplete")
+        joined = " ".join(inc_body["reasons"])
+        self.assertIn("missing wind_mph at 2027-01-02T10:00", joined)
+        self.assertIn("missing precip_prob at 2027-01-02T10:00", joined)
+        self.assertIn("missing precip_in at 2027-01-02T12:00", joined)
+
+    def test_overlapping_save_and_recheck_return_409(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+
+        def blocking_fetch(*a, **kw):
+            entered.set()
+            release.wait(timeout=5.0)
+            return _make_hourly(self.date)
+
+        client = self._make_client(blocking_fetch)
+        results: list[int] = []
+
+        def run_first_save() -> None:
+            resp = client.post(
+                "/api/saved-round",
+                json={
+                    "course_id": "torrey-pines-south",
+                    "date": self.date,
+                    "holes": 9,
+                    "start_time": "10:00",
+                },
+            )
+            results.append(resp.status_code)
+
+        t = threading.Thread(target=run_first_save)
+        t.start()
+        self.assertTrue(entered.wait(timeout=5.0))
+
+        try:
+            overlap_recheck = client.post("/api/saved-round/recheck")
+            self.assertEqual(overlap_recheck.status_code, 409)
+            overlap_save = client.post(
+                "/api/saved-round",
+                json={
+                    "course_id": "balboa-park-golf-course",
+                    "date": self.date,
+                    "holes": 9,
+                    "start_time": "10:00",
+                },
+            )
+            self.assertEqual(overlap_save.status_code, 409)
+        finally:
+            release.set()
+            t.join(timeout=5.0)
+
+        self.assertEqual(results, [200])
 
 
 if __name__ == "__main__":

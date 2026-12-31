@@ -113,20 +113,30 @@
         </section>
       </section>
 
-      <section id="results-panel" class="panel results-panel" aria-labelledby="results-heading" aria-live="polite">
-        <h2 id="results-heading">Scorecard forecast</h2>
-        <p id="results-stale-note" class="stale-note" hidden>
-          Showing the last successful forecast check (not an answer to your latest question).
-        </p>
-        <div id="results-content" class="results-content">
-          <p class="muted">
-            Select 1 to 3 courses (or your saved favorites), pick a date, and check the best weather window.
+      <div style="min-width: 0;">
+        <section id="saved-round-panel" class="panel" aria-labelledby="saved-round-heading" aria-live="polite" style="margin-bottom: 1.25rem;">
+          <h2 id="saved-round-heading">Saved round</h2>
+          <div id="saved-round-content">
+            <p class="muted">Checking saved round...</p>
+          </div>
+          <div id="saved-round-feedback" hidden></div>
+        </section>
+
+        <section id="results-panel" class="panel results-panel" aria-labelledby="results-heading" aria-live="polite">
+          <h2 id="results-heading">Scorecard forecast</h2>
+          <p id="results-stale-note" class="stale-note" hidden>
+            Showing the last successful forecast check (not an answer to your latest question).
           </p>
-          <p class="defaults-note" id="defaults-note">
-            Default thresholds: 0.00 in rain, ≤20% rain probability, ≤15 mph average wind, ≤22 mph peak gusts (07:00–18:00 America/Los_Angeles).
-          </p>
-        </div>
-      </section>
+          <div id="results-content" class="results-content">
+            <p class="muted">
+              Select 1 to 3 courses (or your saved favorites), pick a date, and check the best weather window.
+            </p>
+            <p class="defaults-note" id="defaults-note">
+              Default thresholds: 0.00 in rain, ≤20% rain probability, ≤15 mph average wind, ≤22 mph peak gusts (07:00–18:00 America/Los_Angeles).
+            </p>
+          </div>
+        </section>
+      </div>
     </main>
   </div>
 

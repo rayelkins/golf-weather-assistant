@@ -9,6 +9,9 @@
     favorites: { configured: false, course_ids: [], error: null },
     busy: false,
     askBusy: false,
+    savedBusy: false,
+    savedRound: null,
+    savedRoundError: null,
     hasScorecard: false,
   };
 
@@ -31,6 +34,8 @@
   const submitBtn = document.getElementById("submit-btn");
   const resultsContentEl = document.getElementById("results-content");
   const defaultsNoteEl = document.getElementById("defaults-note");
+  const savedRoundContentEl = document.getElementById("saved-round-content");
+  const savedRoundFeedbackEl = document.getElementById("saved-round-feedback");
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -289,7 +294,238 @@
     return dl;
   }
 
-  function buildWindowCard(courseName, windowData, qualified, reasons) {
+  function formatStartTimeHHMM(isoStr) {
+    const parsed = parseIsoClock(isoStr);
+    if (!parsed) return "";
+    return `${String(parsed.hour).padStart(2, "0")}:${String(parsed.minute).padStart(2, "0")}`;
+  }
+
+  function formatSavedRoundSummary(round) {
+    const winRange = formatWindowRange(round.start_time, round.end_time);
+    const cutoffPart = round.finish_by ? `, finish by ${formatCutoffLabel(round.finish_by)} PT` : "";
+    return `${round.course_name} on ${round.date} (${round.holes} holes, ${winRange}${cutoffPart})`;
+  }
+
+  function setSavedRoundFeedback(kind, title, details, metrics) {
+    if (!title && (!details || details.length === 0)) {
+      savedRoundFeedbackEl.hidden = true;
+      clearNode(savedRoundFeedbackEl);
+      return;
+    }
+    clearNode(savedRoundFeedbackEl);
+    const bannerClass =
+      kind === "ok" ? "status-banner qualifying" :
+      kind === "fail" ? "status-banner fallback" :
+      kind === "error" ? "inline-error" :
+      "status-banner neutral";
+    const wrap = el("div", bannerClass);
+    wrap.style.marginTop = "0.75rem";
+    if (kind === "error") {
+      wrap.setAttribute("role", "alert");
+      wrap.textContent = title;
+      savedRoundFeedbackEl.appendChild(wrap);
+      savedRoundFeedbackEl.hidden = false;
+      return;
+    }
+    wrap.textContent = title;
+    savedRoundFeedbackEl.appendChild(wrap);
+    if (metrics) {
+      savedRoundFeedbackEl.appendChild(buildMetricsGrid(metrics));
+    }
+    if (Array.isArray(details) && details.length > 0) {
+      const ul = el("ul", "reasons-list");
+      for (const line of details) {
+        ul.appendChild(el("li", "", line));
+      }
+      savedRoundFeedbackEl.appendChild(ul);
+    }
+    savedRoundFeedbackEl.hidden = false;
+  }
+
+  function syncSavedActionButtons() {
+    const saveLabel = state.savedRound ? "Replace saved round" : "Save this round";
+    for (const btn of document.querySelectorAll("[data-save-round-btn]")) {
+      btn.disabled = state.savedBusy;
+      btn.textContent = state.savedBusy ? "Working..." : saveLabel;
+    }
+    const recheckBtn = document.getElementById("recheck-saved-btn");
+    if (recheckBtn) {
+      recheckBtn.disabled = state.savedBusy;
+      recheckBtn.textContent = state.savedBusy ? "Rechecking..." : "Recheck saved round";
+    }
+  }
+
+  function renderSavedRoundPanel() {
+    clearNode(savedRoundContentEl);
+    if (state.savedRoundError) {
+      const err = el("div", "inline-error", state.savedRoundError);
+      err.setAttribute("role", "alert");
+      savedRoundContentEl.appendChild(err);
+    }
+    if (!state.savedRound) {
+      savedRoundContentEl.appendChild(
+        el("p", "muted", "No saved round yet. Check a course and save a qualifying window to recheck it later.")
+      );
+      syncSavedActionButtons();
+      return;
+    }
+    const r = state.savedRound;
+    const summary = el("p", "result-meta", formatSavedRoundSummary(r));
+    savedRoundContentEl.appendChild(summary);
+    const recheckBtn = el("button", "secondary-btn", "Recheck saved round");
+    recheckBtn.type = "button";
+    recheckBtn.id = "recheck-saved-btn";
+    recheckBtn.style.marginTop = "0.5rem";
+    recheckBtn.addEventListener("click", onRecheckSavedRound);
+    savedRoundContentEl.appendChild(recheckBtn);
+    syncSavedActionButtons();
+  }
+
+  async function loadSavedRound() {
+    try {
+      const resp = await fetch("/api/saved-round");
+      const data = await resp.json();
+      if (!resp.ok) {
+        state.savedRound = null;
+        state.savedRoundError = data.error || "Could not load saved round status.";
+      } else {
+        state.savedRound = data.saved ? data.round : null;
+        state.savedRoundError = data.error || null;
+      }
+    } catch {
+      state.savedRound = null;
+      state.savedRoundError = "Unable to load saved round status from the local server.";
+    }
+    renderSavedRoundPanel();
+  }
+
+  async function onSaveRoundClick(saveContext) {
+    if (state.savedBusy) return;
+    const startTimeHHMM = formatStartTimeHHMM(saveContext.start_time);
+    if (!saveContext.course_id || !startTimeHHMM) {
+      setSavedRoundFeedback("error", "Could not determine the exact window to save.");
+      return;
+    }
+
+    if (state.savedRound) {
+      const currentDesc = formatSavedRoundSummary(state.savedRound);
+      const nextRange = formatWindowRange(saveContext.start_time, saveContext.end_time);
+      const nextDesc = `${saveContext.course_name} on ${saveContext.date} (${saveContext.holes} holes, ${nextRange})`;
+      const confirmed = window.confirm(
+        `Replace your saved round?\n\nCurrent: ${currentDesc}\nNew: ${nextDesc}`
+      );
+      if (!confirmed) return;
+    }
+
+    state.savedBusy = true;
+    syncSavedActionButtons();
+    setSavedRoundFeedback("info", "Validating and saving exact window...", []);
+    try {
+      const resp = await fetch("/api/saved-round", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          course_id: saveContext.course_id,
+          date: saveContext.date,
+          holes: saveContext.holes,
+          start_time: startTimeHHMM,
+          finish_by: saveContext.finish_by || null,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        // Preserve previous saved round on disk and in the panel on failed replacement.
+        setSavedRoundFeedback(
+          "error",
+          data.error || "Could not save that round. Any previously saved round was kept."
+        );
+        return;
+      }
+      state.savedRound = data.round;
+      state.savedRoundError = null;
+      renderSavedRoundPanel();
+      setSavedRoundFeedback(
+        "ok",
+        `✓ Saved: ${formatSavedRoundSummary(data.round)}.`,
+        []
+      );
+    } catch {
+      setSavedRoundFeedback(
+        "error",
+        "Unable to reach the local server. Any previously saved round was kept."
+      );
+    } finally {
+      state.savedBusy = false;
+      syncSavedActionButtons();
+    }
+  }
+
+  async function onRecheckSavedRound() {
+    if (state.savedBusy || !state.savedRound) return;
+    state.savedBusy = true;
+    syncSavedActionButtons();
+    setSavedRoundFeedback("info", "Rechecking saved round against fresh forecast...", []);
+    try {
+      const resp = await fetch("/api/saved-round/recheck", { method: "POST" });
+      const data = await resp.json();
+      if (!resp.ok) {
+        const msg =
+          resp.status === 502
+            ? data.error || "Unable to fetch forecast data right now. Recheck is inconclusive."
+            : data.error || "Could not recheck the saved round.";
+        setSavedRoundFeedback(resp.status === 502 ? "info" : "error", msg, []);
+        return;
+      }
+      const winRange =
+        data.start_time && data.end_time ? formatWindowRange(data.start_time, data.end_time) : "n/a";
+      const header = `${data.course} on ${data.date} (${data.holes} holes, ${winRange})`;
+      if (data.status === "still_qualifies") {
+        setSavedRoundFeedback(
+          "ok",
+          `✓ Still qualifies: ${header}.`,
+          data.reasons || [],
+          data.metrics || null
+        );
+      } else if (data.status === "no_longer_qualifies") {
+        const details = [...(data.reasons || []), "No alternative window was ranked or substituted."];
+        setSavedRoundFeedback(
+          "fail",
+          `⚠ No longer qualifies: ${header}.`,
+          details,
+          data.metrics || null
+        );
+      } else if (data.status === "forecast_incomplete") {
+        const details = [
+          ...(data.reasons || []),
+          "Missing or null data is inconclusive and is never treated as qualifying or failing.",
+        ];
+        setSavedRoundFeedback(
+          "info",
+          `Inconclusive — forecast incomplete: ${header}.`,
+          details,
+          null
+        );
+      } else {
+        setSavedRoundFeedback(
+          "info",
+          data.error || "Inconclusive — could not verify the saved round.",
+          [],
+          null
+        );
+      }
+    } catch {
+      setSavedRoundFeedback(
+        "info",
+        "Inconclusive — unable to reach the local server to recheck the saved round.",
+        []
+      );
+    } finally {
+      state.savedBusy = false;
+      syncSavedActionButtons();
+    }
+  }
+
+  function buildWindowCard(courseName, windowData, qualified, reasons, saveContext) {
     const card = el("article", `scorecard-row ${qualified ? "qualifying-row" : "fallback-row"}`);
     const head = el("div", "row-head");
 
@@ -320,6 +556,30 @@
         ul.appendChild(el("li", "", reason));
       }
       card.appendChild(ul);
+    }
+
+    if (qualified && saveContext && saveContext.course_id && windowData.start_time) {
+      const saveBtn = el(
+        "button",
+        "secondary-btn",
+        state.savedRound ? "Replace saved round" : "Save this round"
+      );
+      saveBtn.type = "button";
+      saveBtn.setAttribute("data-save-round-btn", "");
+      saveBtn.style.marginTop = "0.6rem";
+      saveBtn.disabled = state.savedBusy;
+      saveBtn.addEventListener("click", () => {
+        onSaveRoundClick({
+          course_id: saveContext.course_id,
+          course_name: courseName,
+          date: saveContext.date,
+          holes: saveContext.holes,
+          finish_by: saveContext.finish_by || null,
+          start_time: windowData.start_time,
+          end_time: windowData.end_time,
+        });
+      });
+      card.appendChild(saveBtn);
     }
     return card;
   }
@@ -428,7 +688,12 @@
           );
         }
         resultsContentEl.appendChild(
-          buildWindowCard(data.course, data.windows[0], true, data.windows[0].reasons)
+          buildWindowCard(data.course, data.windows[0], true, data.windows[0].reasons, {
+            course_id: data.course_id,
+            date: data.date,
+            holes: data.holes,
+            finish_by: data.finish_by,
+          })
         );
 
         if (data.windows.length > 1) {
@@ -567,7 +832,20 @@
       for (const entry of data.ranked_courses || []) {
         if (!entry.best_window) continue;
         resultsContentEl.appendChild(
-          buildWindowCard(entry.course, entry.best_window, Boolean(entry.qualified), entry.reasons)
+          buildWindowCard(
+            entry.course,
+            entry.best_window,
+            Boolean(entry.qualified),
+            entry.reasons,
+            entry.qualified
+              ? {
+                  course_id: entry.course_id,
+                  date: data.date,
+                  holes: data.holes,
+                  finish_by: data.finish_by,
+                }
+              : null
+          )
         );
       }
 
@@ -754,4 +1032,5 @@
 
   setDefaultDate();
   loadCatalog();
+  loadSavedRound();
 })();

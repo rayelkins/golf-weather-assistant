@@ -18,7 +18,7 @@ from typing import Any, Callable, Literal
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 import uvicorn
 
 from agent import (
@@ -26,12 +26,16 @@ from agent import (
     DEFAULT_FAVORITES_PATH,
     DEFAULT_OLLAMA_HOST,
     DEFAULT_OLLAMA_MODEL,
+    DEFAULT_SAVED_ROUND_PATH,
     MAX_COMPARISON_COURSES,
     enrich_booking_links,
     load_favorites,
+    load_saved_round,
+    recheck_saved_round,
     run_agent_request,
     run_course_comparison,
     run_single_course_forecast,
+    save_round,
 )
 from ranking import DEFAULT_ROUND_PREFERENCES
 from weather import fetch_forecast, load_courses
@@ -44,6 +48,7 @@ DEFAULT_PORT = 8000
 DEFAULT_ASK_TIMEOUT_SECONDS = 90.0
 MAX_PROMPT_LENGTH = 500
 ASK_BUSY_MESSAGE = "The previous request is still running. Wait a moment, or use Check weather."
+SAVED_ROUND_BUSY_MESSAGE = "A save or recheck is already running. Wait a moment and try again."
 
 
 class ForecastRequest(BaseModel):
@@ -51,6 +56,16 @@ class ForecastRequest(BaseModel):
     courses: list[str] = Field(default_factory=list)
     date: str
     holes: int = 18
+    finish_by: str | None = None
+
+
+class SaveRoundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    course_id: str
+    date: str
+    holes: int
+    start_time: str
     finish_by: str | None = None
 
 
@@ -205,10 +220,58 @@ def _resolve_ask_timeout(explicit_timeout: float | None) -> float:
     return parsed
 
 
+def _public_saved_round(saved: dict[str, Any]) -> dict[str, Any]:
+    """Return the browser-safe subset of a validated saved round."""
+    return {
+        "course_id": saved["course_id"],
+        "course_name": saved["course_name"],
+        "date": saved["date"],
+        "holes": saved["holes"],
+        "finish_by": saved["finish_by"],
+        "start_time": saved["start_time"],
+        "end_time": saved["end_time"],
+        "saved_at": saved.get("saved_at"),
+    }
+
+
+def _sanitize_saved_round_error(message: str) -> str:
+    """Return a user-safe saved-round error without exposing local filesystem paths."""
+    if "Invalid JSON" in message:
+        return "saved_round.json could not be parsed as valid JSON. Fix or remove it, or save a qualifying round."
+    if "Could not read saved round" in message:
+        return "saved_round.json could not be read. Check file permissions or remove it."
+    if "Could not write saved round" in message:
+        return "saved_round.json could not be written. Check directory permissions and try again."
+    if "Unknown course_id" in message:
+        return "saved_round.json references an unknown course ID."
+    if "missing required field" in message or "must be a JSON object" in message:
+        return "saved_round.json is missing required fields or has an invalid format."
+    if "inconsistent" in message or "does not match" in message or "exceeds the saved cutoff" in message:
+        return "saved_round.json has inconsistent saved fields and could not be validated."
+    if "No saved round found" in message:
+        return "No saved round found yet."
+    return "saved_round.json could not be validated."
+
+
+def _get_saved_round_status(
+    saved_round_path: Path,
+    catalog: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Return user-facing saved round status without exposing local paths."""
+    if not saved_round_path.exists():
+        return {"saved": False, "round": None, "error": None}
+    try:
+        saved, _ = load_saved_round(saved_round_path, catalog)
+    except ValueError as exc:
+        return {"saved": False, "round": None, "error": _sanitize_saved_round_error(str(exc))}
+    return {"saved": True, "round": _public_saved_round(saved), "error": None}
+
+
 def create_app(
     *,
     courses_path: Path | None = None,
     favorites_path: Path | None = None,
+    saved_round_path: Path | None = None,
     fetch_fn: Callable[..., list[dict[str, Any]]] | None = None,
     ask_fn: Callable[..., dict[str, Any]] | None = None,
     ollama_host: str | None = None,
@@ -218,6 +281,9 @@ def create_app(
     """Create the local FastAPI application using injectable paths and callbacks."""
     active_courses_path = courses_path if courses_path is not None else DEFAULT_COURSES_PATH
     active_favorites_path = favorites_path if favorites_path is not None else DEFAULT_FAVORITES_PATH
+    active_saved_round_path = (
+        saved_round_path if saved_round_path is not None else DEFAULT_SAVED_ROUND_PATH
+    )
     active_fetch = fetch_fn if fetch_fn is not None else fetch_forecast
     active_ask = ask_fn if ask_fn is not None else run_agent_request
     active_ollama_host = ollama_host if ollama_host is not None else os.getenv("OLLAMA_HOST", DEFAULT_OLLAMA_HOST)
@@ -225,6 +291,7 @@ def create_app(
     active_ask_timeout = _resolve_ask_timeout(ask_timeout_seconds)
     # Single-flight guard: held by the Ask worker thread until it actually exits.
     ask_lock = threading.Lock()
+    saved_round_lock = threading.Lock()
 
     app = FastAPI(title="Golf Weather Assistant", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -366,6 +433,133 @@ def create_app(
             "booking_links": enrich_booking_links(result, catalog=catalog),
         }
         return JSONResponse(content=response_body)
+
+    @app.get("/api/saved-round")
+    def get_saved_round() -> JSONResponse:
+        try:
+            catalog = load_courses(active_courses_path)
+        except (OSError, ValueError):
+            return JSONResponse(
+                status_code=500,
+                content={"error": "Could not load the course catalog."},
+            )
+        return JSONResponse(content=_get_saved_round_status(active_saved_round_path, catalog))
+
+    @app.post("/api/saved-round")
+    def post_saved_round(payload: SaveRoundRequest) -> JSONResponse:
+        if not saved_round_lock.acquire(blocking=False):
+            return JSONResponse(
+                status_code=409,
+                content={"error": SAVED_ROUND_BUSY_MESSAGE},
+            )
+        try:
+            try:
+                catalog = load_courses(active_courses_path)
+            except (OSError, ValueError):
+                return JSONResponse(
+                    status_code=500,
+                    content={"error": "Could not load the course catalog."},
+                )
+
+            course_id = payload.course_id.strip()
+            catalog_by_id = {c["id"]: c for c in catalog if isinstance(c.get("id"), str)}
+            if not course_id or course_id != payload.course_id or course_id not in catalog_by_id:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": f"Unknown canonical course_id {payload.course_id!r}."},
+                )
+
+            finish_by = payload.finish_by.strip() if isinstance(payload.finish_by, str) else None
+            if finish_by == "":
+                finish_by = None
+
+            result = save_round(
+                course=course_id,
+                date=payload.date,
+                holes=payload.holes,
+                finish_by=finish_by,
+                start_time=payload.start_time,
+                saved_round_path=active_saved_round_path,
+                catalog=catalog,
+                fetch_fn=active_fetch,
+            )
+            if "error" in result:
+                msg = str(result["error"])
+                if msg.startswith("Forecast unavailable:"):
+                    return JSONResponse(
+                        status_code=502,
+                        content={"error": "Unable to fetch forecast data right now. Your saved round was not changed."},
+                    )
+                if msg.startswith("Could not write saved round"):
+                    return JSONResponse(
+                        status_code=500,
+                        content={"error": _sanitize_saved_round_error(msg)},
+                    )
+                return JSONResponse(status_code=400, content={"error": msg})
+
+            return JSONResponse(
+                content={
+                    "saved": True,
+                    "round": _public_saved_round(result["saved_round"]),
+                    "window": result["window"],
+                }
+            )
+        finally:
+            saved_round_lock.release()
+
+    @app.post("/api/saved-round/recheck")
+    def post_recheck_saved_round() -> JSONResponse:
+        if not saved_round_lock.acquire(blocking=False):
+            return JSONResponse(
+                status_code=409,
+                content={"error": SAVED_ROUND_BUSY_MESSAGE},
+            )
+        try:
+            try:
+                catalog = load_courses(active_courses_path)
+            except (OSError, ValueError):
+                return JSONResponse(
+                    status_code=500,
+                    content={"error": "Could not load the course catalog."},
+                )
+
+            result = recheck_saved_round(
+                saved_round_path=active_saved_round_path,
+                catalog=catalog,
+                fetch_fn=active_fetch,
+            )
+            status = result.get("status")
+            if status == "no_saved_round":
+                if not active_saved_round_path.exists():
+                    return JSONResponse(
+                        status_code=404,
+                        content={"status": status, "error": "No saved round found yet."},
+                    )
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "status": status,
+                        "error": _sanitize_saved_round_error(str(result.get("error", ""))),
+                    },
+                )
+            if status == "forecast_unavailable":
+                return JSONResponse(
+                    status_code=502,
+                    content={
+                        "status": status,
+                        "course": result.get("course"),
+                        "course_id": result.get("course_id"),
+                        "date": result.get("date"),
+                        "start_time": result.get("start_time"),
+                        "end_time": result.get("end_time"),
+                        "holes": result.get("holes"),
+                        "finish_by": result.get("finish_by"),
+                        "error": "Unable to fetch forecast data right now. Recheck is inconclusive.",
+                    },
+                )
+            return JSONResponse(content=result)
+        finally:
+            saved_round_lock.release()
 
     @app.post("/api/ask")
     def post_ask(payload: AskRequest) -> JSONResponse:
