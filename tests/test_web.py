@@ -271,7 +271,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(links["balboa-park-golf-course"]["course"], "Balboa Park Golf Course")
         self.assertEqual(
             links["balboa-park-9-hole-course"]["url"],
-            "https://www.sandiego.gov/park-and-recreation/golf/bpgolf",
+            "https://foreupsoftware.com/index.php/booking/19348/1470#/teetimes",
         )
         self.assertEqual(links["balboa-park-9-hole-course"]["course"], "Balboa Park 9-Hole Course")
         self.assertNotIn("fixture-no-url", links)

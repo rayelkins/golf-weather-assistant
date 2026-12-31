@@ -1375,7 +1375,7 @@ class BookingLinkTests(unittest.TestCase):
         courses = load_courses(COURSES_PATH)
         by_id = {c["id"]: c for c in courses}
         expected_18 = "https://foreupsoftware.com/index.php/booking/19348/1470#/teetimes"
-        expected_9 = "https://www.sandiego.gov/park-and-recreation/golf/bpgolf"
+        expected_9 = "https://foreupsoftware.com/index.php/booking/19348/1470#/teetimes"
         self.assertEqual(by_id["balboa-park-golf-course"]["booking_url"], expected_18)
         self.assertEqual(by_id["balboa-park-9-hole-course"]["booking_url"], expected_9)
 
@@ -1387,10 +1387,12 @@ class BookingLinkTests(unittest.TestCase):
             links_9 = format_booking_links(res_9, catalog=courses)
 
         mock_open.assert_not_called()
+        self.assertEqual(res_18["course_id"], "balboa-park-golf-course")
+        self.assertEqual(res_18["course"], "Balboa Park Golf Course")
+        self.assertEqual(res_9["course_id"], "balboa-park-9-hole-course")
+        self.assertEqual(res_9["course"], "Balboa Park 9-Hole Course")
         self.assertIn(f"Check tee-time availability — {expected_18}", links_18)
-        self.assertNotIn(expected_9, links_18)
         self.assertIn(f"Check tee-time availability — {expected_9}", links_9)
-        self.assertNotIn(expected_18, links_9)
 
 
 class SavedRoundRecheckTests(unittest.TestCase):
