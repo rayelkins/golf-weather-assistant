@@ -96,7 +96,8 @@ class WebAppTests(unittest.TestCase):
 
         js_resp = client.get("/static/app.js")
         self.assertEqual(js_resp.status_code, 200)
-        self.assertIn("Open tee-time page", js_resp.text)
+        self.assertIn("Check tee-time availability", js_resp.text)
+        self.assertIn("do not guarantee tee-time availability", js_resp.text)
         self.assertIn("/api/ask", js_resp.text)
 
     def test_courses_endpoint_reports_missing_empty_and_invalid_favorites_without_paths(self) -> None:
@@ -274,6 +275,45 @@ class WebAppTests(unittest.TestCase):
         )
         self.assertEqual(links["balboa-park-9-hole-course"]["course"], "Balboa Park 9-Hole Course")
         self.assertNotIn("fixture-no-url", links)
+
+    def test_booking_link_with_and_without_url_never_contacts_booking_site(self) -> None:
+        forecasts = {
+            "torrey-pines-south": _make_hourly(self.date, wind_mph=5.0, gust_mph=8.0),
+            "tecolote-canyon-golf-course": _make_hourly(self.date, wind_mph=6.0, gust_mph=9.0),
+        }
+        fake_fetch, calls = self._make_fetch(forecasts)
+        client = TestClient(
+            create_app(favorites_path=self.tmp_path / "missing.json", fetch_fn=fake_fetch)
+        )
+
+        with patch("urllib.request.urlopen", side_effect=AssertionError("must not open network")) as mock_open:
+            resp = client.post(
+                "/api/forecast",
+                json={
+                    "mode": "courses",
+                    "courses": ["torrey-pines-south", "tecolote-canyon-golf-course"],
+                    "date": self.date,
+                    "holes": 9,
+                },
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        mock_open.assert_not_called()
+        self.assertEqual(set(calls), {"torrey-pines-south", "tecolote-canyon-golf-course"})
+
+        body = resp.json()
+        self.assertEqual(
+            {c["course_id"] for c in body["ranked_courses"]},
+            {"torrey-pines-south", "tecolote-canyon-golf-course"},
+        )
+        links = body["booking_links"]
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["course_id"], "torrey-pines-south")
+        self.assertEqual(links[0]["course"], "Torrey Pines South Course")
+        self.assertEqual(
+            links[0]["url"],
+            "https://foreupsoftware.com/index.php/booking/19347/1487#/teetimes",
+        )
 
     def test_favorites_flow_and_missing_favorites_zero_fetches(self) -> None:
         forecasts = {

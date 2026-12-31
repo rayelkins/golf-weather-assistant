@@ -455,7 +455,7 @@
 
   function createBookingLink(url) {
     if (!isSafeHttpsUrl(url)) return null;
-    const link = el("a", "booking-link", "Open tee-time page");
+    const link = el("a", "booking-link", "Check tee-time availability");
     link.href = url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
@@ -816,6 +816,13 @@
 
     const section = el("section", "booking-section");
     section.appendChild(el("h3", "", "Course tee-time pages"));
+    section.appendChild(
+      el(
+        "p",
+        "result-meta",
+        "Forecast windows reflect weather only and do not guarantee tee-time availability."
+      )
+    );
     const ul = el("ul", "booking-list");
 
     for (const item of safeLinks) {
