@@ -1,0 +1,113 @@
+{
+  "status": "fallback",
+  "winner": null,
+  "tied_courses": [],
+  "ranked_courses": [
+    {
+      "course": "Mission Bay Golf Course",
+      "location": "San Diego, CA",
+      "status": "fallback",
+      "qualified": false,
+      "label": "no_qualifying_window",
+      "best_window": {
+        "start_time": "2027-01-02T08:00:00-08:00",
+        "end_time": "2027-01-02T10:00:00-08:00",
+        "qualified": false,
+        "complete": true,
+        "metrics": {
+          "total_precip_in": 0.0,
+          "max_precip_in_per_hour": 0.0,
+          "max_precip_prob": 94.0,
+          "avg_wind_mph": 22.4,
+          "max_gust_mph": 26.6,
+          "avg_cloud_cover_pct": 98.5
+        },
+        "reasons": [
+          "rain probability exceeds max (94% > 20%)",
+          "wind exceeds max (22.4 mph > 15.0 mph)",
+          "gusts exceed max (27 mph > 22 mph)"
+        ]
+      },
+      "reasons": [
+        "rain probability exceeds max (94% > 20%)",
+        "wind exceeds max (22.4 mph > 15.0 mph)",
+        "gusts exceed max (27 mph > 22 mph)"
+      ],
+      "explanation": "No 2-hour window qualified: rain probability exceeds max (94% > 20%); wind exceeds max (22.4 mph > 15.0 mph); gusts exceed max (27 mph > 22 mph); rain forecast during round (<0.01 in ending 11:00); wind exceeds max (22.2 mph > 15.0 mph)"
+    },
+    {
+      "course": "The Loma Club",
+      "location": "San Diego, CA",
+      "status": "fallback",
+      "qualified": false,
+      "label": "no_qualifying_window",
+      "best_window": {
+        "start_time": "2027-01-02T08:00:00-08:00",
+        "end_time": "2027-01-02T10:00:00-08:00",
+        "qualified": false,
+        "complete": true,
+        "metrics": {
+          "total_precip_in": 0.0,
+          "max_precip_in_per_hour": 0.0,
+          "max_precip_prob": 96.0,
+          "avg_wind_mph": 22.4,
+          "max_gust_mph": 26.6,
+          "avg_cloud_cover_pct": 98.5
+        },
+        "reasons": [
+          "rain probability exceeds max (96% > 20%)",
+          "wind exceeds max (22.4 mph > 15.0 mph)",
+          "gusts exceed max (27 mph > 22 mph)"
+        ]
+      },
+      "reasons": [
+        "rain probability exceeds max (96% > 20%)",
+        "wind exceeds max (22.4 mph > 15.0 mph)",
+        "gusts exceed max (27 mph > 22 mph)"
+      ],
+      "explanation": "No 2-hour window qualified: rain probability exceeds max (96% > 20%); wind exceeds max (22.4 mph > 15.0 mph); gusts exceed max (27 mph > 22 mph); rain forecast during round (<0.01 in ending 11:00); wind exceeds max (22.2 mph > 15.0 mph)"
+    },
+    {
+      "course": "Balboa Park 9-Hole Course",
+      "location": "San Diego, CA",
+      "status": "fallback",
+      "qualified": false,
+      "label": "no_qualifying_window",
+      "best_window": {
+        "start_time": "2027-01-02T08:00:00-08:00",
+        "end_time": "2027-01-02T10:00:00-08:00",
+        "qualified": false,
+        "complete": true,
+        "metrics": {
+          "total_precip_in": 0.0,
+          "max_precip_in_per_hour": 0.0,
+          "max_precip_prob": 97.0,
+          "avg_wind_mph": 22.4,
+          "max_gust_mph": 26.6,
+          "avg_cloud_cover_pct": 98.5
+        },
+        "reasons": [
+          "rain probability exceeds max (97% > 20%)",
+          "wind exceeds max (22.4 mph > 15.0 mph)",
+          "gusts exceed max (27 mph > 22 mph)"
+        ]
+      },
+      "reasons": [
+        "rain probability exceeds max (97% > 20%)",
+        "wind exceeds max (22.4 mph > 15.0 mph)",
+        "gusts exceed max (27 mph > 22 mph)"
+      ],
+      "explanation": "No 2-hour window qualified: rain probability exceeds max (97% > 20%); wind exceeds max (22.4 mph > 15.0 mph); gusts exceed max (27 mph > 22 mph); rain forecast during round (<0.01 in ending 11:00); wind exceeds max (22.2 mph > 15.0 mph)"
+    }
+  ],
+  "schedule_conflicts": [],
+  "insufficient_data": [],
+  "date": "2027-01-02",
+  "holes": 9,
+  "estimated_duration_hours": 2,
+  "finish_by": "16:00",
+  "unresolved": [],
+  "forecast_failures": [],
+  "duplicates_removed": [],
+  "summary": "No 9-hole (estimated 2-hour) window qualified at any of the 3 successfully checked course(s). All shown unqualified fallback windows finish by 16:00, but none meet your weather preferences."
+}

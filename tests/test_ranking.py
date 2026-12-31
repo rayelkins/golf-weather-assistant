@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
-from io import BytesIO
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
@@ -12,11 +15,14 @@ from urllib.parse import parse_qs, urlparse
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import agent as agent_mod
 from agent import (
     _build_system_prompt,
     _validate_local_ollama_host,
     compare_golf_weather,
+    format_favorites_comparison,
     get_golf_weather,
+    main as agent_main,
     parse_finish_by,
     resolve_target_date,
 )
@@ -818,6 +824,216 @@ class RoundDurationAndCutoffTests(unittest.TestCase):
         mock_fetch.assert_not_called()
         for resp in (bad_holes, bool_holes, by_four, bare_16, bare_16_cmp, before_dark):
             self.assertIn("error", resp)
+
+
+class FavoritesTests(unittest.TestCase):
+    @staticmethod
+    def _make_day(
+        date_str: str = "2027-01-02",
+        *,
+        wind: float = 6.0,
+        gust: float = 10.0,
+        cloud: float = 15.0,
+        precip_prob: float = 0.0,
+        precip_in: float = 0.0,
+        hours: range = range(7, 19),
+    ) -> list[dict[str, object]]:
+        return [
+            {
+                "time": f"{date_str}T{h:02d}:00:00-08:00",
+                "temperature_f": 68.0,
+                "wind_mph": wind,
+                "wind_gust_mph": gust,
+                "cloud_cover_pct": cloud,
+                "precip_prob": precip_prob,
+                "precip_in": precip_in,
+            }
+            for h in hours
+        ]
+
+    def test_valid_favorites_use_existing_comparison_path_and_forward_options(self) -> None:
+        fixed_now = datetime(2026, 12, 29, 17, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+        calmer = self._make_day(wind=5.0, gust=8.0, cloud=10.0)
+        gustier = self._make_day(wind=8.0, gust=18.0, cloud=20.0)
+
+        def fake_fetch(course: dict[str, object], **_: object) -> list[dict[str, object]]:
+            return calmer if course["id"] == "balboa-park-golf-course" else gustier
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fav_path = Path(tmpdir) / "favorites.json"
+            fav_path.write_text(
+                json.dumps(["willowbrook-golf-course", "balboa-park-golf-course"]),
+                encoding="utf-8",
+            )
+            with patch("agent.DEFAULT_FAVORITES_PATH", fav_path), patch(
+                "agent.resolve_target_date",
+                side_effect=lambda d: resolve_target_date(d, now=fixed_now),
+            ) as mock_resolve, patch("agent.fetch_forecast", side_effect=fake_fetch) as mock_fetch:
+                result = compare_golf_weather(
+                    ["favorites"], "this Saturday", holes=9, finish_by="4 p.m."
+                )
+
+            mock_resolve.assert_called_once_with("this Saturday")
+            self.assertEqual(mock_fetch.call_count, 2)
+            fetched_ids = [call.args[0]["id"] for call in mock_fetch.call_args_list]
+            self.assertEqual(fetched_ids, ["willowbrook-golf-course", "balboa-park-golf-course"])
+            for call in mock_fetch.call_args_list:
+                self.assertEqual(call.kwargs["start_date"], "2027-01-02")
+                self.assertEqual(call.kwargs["end_date"], "2027-01-02")
+
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["winner"], "Balboa Park Golf Course")
+            self.assertEqual(result["date"], "2027-01-02")
+            self.assertEqual(result["holes"], 9)
+            self.assertEqual(result["estimated_duration_hours"], 2)
+            self.assertEqual(result["finish_by"], "16:00")
+            self.assertEqual(
+                [c["course"] for c in result["ranked_courses"]],
+                ["Balboa Park Golf Course", "Willowbrook Golf Course"],
+            )
+
+            # Case-insensitive sentinel and schedule conflict without fetching.
+            with patch("agent.DEFAULT_FAVORITES_PATH", fav_path), patch(
+                "agent.fetch_forecast"
+            ) as mock_conflict_fetch:
+                conflict = compare_golf_weather(
+                    ["Favorites"], "2027-01-02", holes=18, finish_by="10:00"
+                )
+            mock_conflict_fetch.assert_not_called()
+            self.assertEqual(conflict["status"], "schedule_conflict")
+            self.assertEqual(len(conflict["schedule_conflicts"]), 2)
+
+    def test_missing_or_invalid_favorites_return_error_with_zero_fetches(self) -> None:
+        invalid_payloads: list[tuple[str, str]] = [
+            ("malformed json", "{not-json"),
+            ("non-list json", json.dumps({"courses": ["willowbrook-golf-course"]})),
+            ("empty list", json.dumps([])),
+            (
+                "over cap",
+                json.dumps(
+                    [
+                        "willowbrook-golf-course",
+                        "balboa-park-golf-course",
+                        "torrey-pines-south",
+                        "pebble-beach",
+                    ]
+                ),
+            ),
+            (
+                "duplicate id",
+                json.dumps(["willowbrook-golf-course", "willowbrook-golf-course"]),
+            ),
+            ("unknown id", json.dumps(["does-not-exist"])),
+            ("alias instead of canonical id", json.dumps(["torrey south"])),
+            ("non-string entry", json.dumps([123])),
+            ("empty string entry", json.dumps(["   "])),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_path = Path(tmpdir) / "missing-favorites.json"
+            with patch("agent.DEFAULT_FAVORITES_PATH", missing_path), patch(
+                "agent.fetch_forecast"
+            ) as mock_fetch:
+                missing_resp = compare_golf_weather(["favorites"], "2027-01-02")
+            mock_fetch.assert_not_called()
+            self.assertIn("error", missing_resp)
+            self.assertIn("not found", missing_resp["error"].lower())
+
+            for label, payload in invalid_payloads:
+                with self.subTest(case=label):
+                    fav_path = Path(tmpdir) / "favorites.json"
+                    fav_path.write_text(payload, encoding="utf-8")
+                    with patch("agent.DEFAULT_FAVORITES_PATH", fav_path), patch(
+                        "agent.fetch_forecast"
+                    ) as mock_fetch:
+                        resp = compare_golf_weather(["favorites"], "2027-01-02")
+                    mock_fetch.assert_not_called()
+                    self.assertIn("error", resp)
+
+            # Mixing 'favorites' with explicit course names is rejected without fetching.
+            with patch("agent.DEFAULT_FAVORITES_PATH", missing_path), patch(
+                "agent.fetch_forecast"
+            ) as mock_fetch:
+                mixed_resp = compare_golf_weather(["favorites", "Balboa Park"], "2027-01-02")
+            mock_fetch.assert_not_called()
+            self.assertIn("error", mixed_resp)
+
+    def test_named_course_comparison_works_without_favorites_configured(self) -> None:
+        day = self._make_day(wind=5.0, gust=9.0, cloud=10.0)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_path = Path(tmpdir) / "favorites.json"
+            with patch("agent.DEFAULT_FAVORITES_PATH", missing_path), patch(
+                "agent.fetch_forecast", return_value=day
+            ) as mock_fetch:
+                result = compare_golf_weather(
+                    ["Willowbrook", "Balboa Park"], "2027-01-02", holes=9, finish_by="16:00"
+                )
+        self.assertEqual(mock_fetch.call_count, 2)
+        self.assertEqual(result["status"], "tie")
+        self.assertEqual(result["holes"], 9)
+        self.assertEqual(result["finish_by"], "16:00")
+
+    def test_main_renders_captured_favorites_fixture_without_model_paraphrase(self) -> None:
+        fixture_path = ROOT / "tests" / "fixtures" / "favorites_comparison_sample.json"
+        captured = json.loads(fixture_path.read_text(encoding="utf-8"))
+        paraphrase = (
+            "MODEL_PARAPHRASE: Rain probability exceeding 94%, wind exceeding 22.4 mph, "
+            "gusts exceeding 27 mph."
+        )
+
+        def fake_agent(_prompt: str) -> str:
+            agent_mod._LAST_FAVORITES_RESULT = captured
+            return paraphrase
+
+        buf = StringIO()
+        with patch("agent.build_agent", return_value=fake_agent), redirect_stdout(buf):
+            rc = agent_main(
+                [
+                    "Which of my favorite courses has the best weather for nine holes "
+                    "this Saturday? I need to finish by 4 p.m."
+                ]
+            )
+        self.assertEqual(rc, 0)
+        output = buf.getvalue()
+
+        # Model paraphrase must not appear alongside the rendered result.
+        self.assertNotIn("MODEL_PARAPHRASE", output)
+        self.assertNotIn("exceeding", output.lower())
+        self.assertNotIn("exceeds", output.lower())
+        self.assertNotIn(">", output)
+
+        # Every checked course and its exact peak rain probability is preserved.
+        self.assertIn("Mission Bay Golf Course: 94% peak rain probability", output)
+        self.assertIn("The Loma Club: 96% peak rain probability", output)
+        self.assertIn("Balboa Park 9-Hole Course: 97% peak rain probability", output)
+
+        # Exact wind and gust values without rounding or greater-than claims.
+        self.assertIn("22.4 mph average wind", output)
+        self.assertIn("26.6 mph peak gusts", output)
+        self.assertNotIn("27 mph", output)
+
+        # Shared unqualified fallback time printed once, with cutoff/preference note once.
+        self.assertEqual(output.count("8:00–10:00 a.m."), 1)
+        self.assertIn("unqualified fallback", output.lower())
+        self.assertEqual(
+            output.count(
+                "These unqualified fallback windows fit the 4 p.m. cutoff "
+                "but miss your weather preferences."
+            ),
+            1,
+        )
+
+    def test_main_keeps_model_output_for_non_favorites_queries(self) -> None:
+        model_text = "Named course model response."
+
+        def fake_agent(_prompt: str) -> str:
+            return model_text
+
+        buf = StringIO()
+        with patch("agent.build_agent", return_value=fake_agent), redirect_stdout(buf):
+            rc = agent_main(["Compare Willowbrook and Balboa Park on 2027-01-02"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(buf.getvalue().strip(), model_text)
 
 
 if __name__ == "__main__":

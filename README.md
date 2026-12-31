@@ -82,6 +82,25 @@ Specify 9-hole or 18-hole planning and a finish-by cutoff:
 python agent.py "Compare Willowbrook and Balboa Park for nine holes this Saturday. I need to finish by 4 p.m."
 ```
 
+## Favorites
+
+Save 1 to 3 distinct canonical course IDs from `courses.json` in a local `favorites.json` file in the project root (ignored by Git):
+
+```json
+[
+  "<course-id-1>",
+  "<course-id-2>"
+]
+```
+
+Then ask the agent to compare your favorites without naming them:
+
+```bash
+python agent.py "Which of my favorite courses has the best weather for nine holes this Saturday? I need to finish by 4 p.m."
+```
+
+When asked for your favorites, the agent passes `courses=['favorites']` to `compare_golf_weather`, and Python loads and validates `favorites.json` before making any forecast requests. Missing, empty, malformed, over-limit (more than 3), duplicate, or unknown IDs (including display names or aliases instead of exact canonical `id` values) return an actionable error with zero forecast requests. Nothing is silently truncated or substituted.
+
 Pass `--debug` to print raw tool inputs and outputs to stderr so you can verify tool calls against the final answer:
 
 ```bash
@@ -96,7 +115,7 @@ Customize the course catalog by editing `courses.json` (currently 73 courses: 70
 
 ## Tests
 
-Run offline unit tests (no network calls, 33 tests):
+Run offline unit tests (no network calls):
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v

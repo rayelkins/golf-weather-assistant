@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import date as dt_date, datetime, timedelta
+import json
 import os
 from pathlib import Path
 import re
@@ -35,6 +36,7 @@ except ImportError:  # pragma: no cover - allows importing/testing tool without 
 
 
 DEFAULT_COURSES_PATH = Path(__file__).resolve().parent / "courses.json"
+DEFAULT_FAVORITES_PATH = Path(__file__).resolve().parent / "favorites.json"
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
 DEFAULT_OLLAMA_MODEL = "qwen3:4b"
 LOCAL_OLLAMA_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -57,25 +59,32 @@ SYSTEM_PROMPT = (
     "For comparing multiple courses on the same date, make one call to "
     "compare_golf_weather(courses, date, holes=18, finish_by=None) passing the date phrase unchanged; "
     "do not call get_golf_weather repeatedly to compare courses. "
+    "When the user explicitly asks to compare their favorite courses (e.g. 'my favorites' or 'my favorite courses'), "
+    "make one call to compare_golf_weather(courses=['favorites'], date, holes=18, finish_by=None) passing the date phrase, "
+    "holes, and finish_by unchanged; do not guess or invent course names. "
     "Pass optional holes (9 for an estimated 2-hour round, 18 for an estimated 4-hour round; default 18) "
     "and finish_by (e.g. '4 p.m.', '4:30 PM', or '16:00') when the user specifies hole count or a finish-by time. "
     "If a tool returns an error asking for an explicit date, a narrower course list (at most 3), "
     "a valid hole count (9 or 18), or a clear finish-by time, relay that request clearly. "
     "Never invent weather values, dates, or aliases, and never imply a tee time is available to book. "
     "Follow the Python ordering verbatim, limit any recommendation to the courses successfully checked, "
-    "report the selected hole count, tee-off time, estimated finish time (described as estimated), "
+    "and for favorites comparisons name every course checked. "
+    "Report the selected hole count, tee-off time, estimated finish time (described as estimated), "
     "key weather reasons, and the finish-by cutoff when supplied. "
+    "Use exact forecast values or an accurate range; do not turn forecast values into greater-than claims. "
     "Keep schedule conflicts, unresolved courses, forecast failures, and insufficient data separate "
     "rather than ranking them as bad weather. "
     "If status is 'schedule_conflict', state clearly that no tee-off window fits the requested estimated duration and cutoff. "
     "If status is 'fallback', state explicitly that no window of the requested estimated duration qualified, "
-    "label each suggested window as 'Unqualified fallback: <start>–<end>' (never 'Best window'), "
+    "call the windows unqualified fallbacks (never 'Best window'), "
     "use unambiguous local times (e.g. '10:00 a.m.–noon', '11:00 a.m.–1:00 p.m.'), "
-    "and when finish_by was supplied close with: "
-    "'Both/All fallback windows finish by <cutoff>, but none/neither meets your weather preferences.' "
+    "if fallback times match across courses state the shared time once while preserving course-specific weather values, "
+    "and when finish_by was supplied state once that the unqualified fallback windows fit the cutoff "
+    "(<cutoff>) but miss your weather preferences. "
     "If status is 'tie', report the tied courses explicitly instead of picking one."
 )
 _DEBUG = False
+_LAST_FAVORITES_RESULT: dict[str, Any] | None = None
 
 
 def _build_system_prompt(now: datetime | None = None) -> str:
@@ -291,6 +300,223 @@ def get_golf_weather(
     return result
 
 
+def _is_favorites_token(value: Any) -> bool:
+    return isinstance(value, str) and value.strip().lower() == "favorites"
+
+
+def load_favorites(path: Path, catalog: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Load and strictly validate 1-3 distinct canonical course IDs from favorites.json."""
+    format_hint = (
+        f"Create {path} containing a JSON list of 1 to {MAX_COMPARISON_COURSES} distinct "
+        "canonical course IDs from courses.json (for example: [\"<course-id-1>\", \"<course-id-2>\"])."
+    )
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ValueError(f"Favorites file not found at {path}. {format_hint}") from exc
+    except OSError as exc:
+        raise ValueError(f"Could not read favorites file at {path}: {exc}. {format_hint}") from exc
+
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in favorites file {path}: {exc.msg}. {format_hint}") from exc
+
+    if not isinstance(data, list) or not data:
+        raise ValueError(f"Favorites file {path} must be a non-empty JSON list. {format_hint}")
+
+    if len(data) > MAX_COMPARISON_COURSES:
+        raise ValueError(
+            f"Favorites file {path} has {len(data)} entries; at most {MAX_COMPARISON_COURSES} "
+            "distinct canonical course IDs are allowed. Remove extra entries instead of truncating."
+        )
+
+    catalog_by_id = {course["id"]: course for course in catalog if isinstance(course.get("id"), str)}
+    resolved: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, entry in enumerate(data):
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError(
+                f"Invalid entry at index {idx} in {path}: expected a non-empty canonical course ID string."
+            )
+        if entry != entry.strip() or entry not in catalog_by_id:
+            raise ValueError(
+                f"Unknown course ID {entry!r} in {path}. "
+                "Use exact canonical 'id' values from courses.json (not display names or aliases)."
+            )
+        if entry in seen_ids:
+            raise ValueError(
+                f"Duplicate course ID {entry!r} in {path}. Favorites must contain distinct course IDs."
+            )
+        seen_ids.add(entry)
+        resolved.append(catalog_by_id[entry])
+    return resolved
+
+
+def _format_number(value: float, decimals: int = 1) -> str:
+    formatted = f"{value:.{decimals}f}"
+    if "." in formatted:
+        formatted = formatted.rstrip("0").rstrip(".")
+    return formatted
+
+
+def _format_clock_parts(hour: int, minute: int) -> tuple[str, str]:
+    if minute == 0 and hour == 12:
+        return "noon", ""
+    if minute == 0 and hour == 0:
+        return "midnight", ""
+    meridiem = "a.m." if hour < 12 else "p.m."
+    hour_12 = 12 if hour % 12 == 0 else hour % 12
+    return f"{hour_12}:{minute:02d}", meridiem
+
+
+def _format_clock_time(iso_str: str) -> str:
+    dt = datetime.fromisoformat(iso_str)
+    hm, meridiem = _format_clock_parts(dt.hour, dt.minute)
+    return f"{hm} {meridiem}".strip()
+
+
+def _format_window_time_range(start_iso: str, end_iso: str) -> str:
+    start_dt = datetime.fromisoformat(start_iso)
+    end_dt = datetime.fromisoformat(end_iso)
+    s_hm, s_mer = _format_clock_parts(start_dt.hour, start_dt.minute)
+    e_hm, e_mer = _format_clock_parts(end_dt.hour, end_dt.minute)
+    if s_mer and s_mer == e_mer:
+        return f"{s_hm}–{e_hm} {e_mer}"
+    start_str = f"{s_hm} {s_mer}".strip()
+    end_str = f"{e_hm} {e_mer}".strip()
+    return f"{start_str}–{end_str}"
+
+
+def _format_cutoff_time(hhmm: str) -> str:
+    hour_str, minute_str = hhmm.split(":", 1)
+    hour = int(hour_str)
+    minute = int(minute_str)
+    if minute == 0 and hour == 12:
+        return "noon"
+    if minute == 0 and hour == 0:
+        return "midnight"
+    meridiem = "a.m." if hour < 12 else "p.m."
+    hour_12 = 12 if hour % 12 == 0 else hour % 12
+    return f"{hour_12} {meridiem}" if minute == 0 else f"{hour_12}:{minute:02d} {meridiem}"
+
+
+def _format_metrics(metrics: dict[str, Any]) -> str:
+    precip = float(metrics.get("total_precip_in", 0.0))
+    precip_str = "<0.01 in" if 0.0 < precip < 0.005 else f"{precip:.2f} in"
+    prob_str = f"{_format_number(float(metrics.get('max_precip_prob', 0.0)), 0)}%"
+    wind_str = f"{_format_number(float(metrics.get('avg_wind_mph', 0.0)), 1)} mph"
+    gust_str = f"{_format_number(float(metrics.get('max_gust_mph', 0.0)), 1)} mph"
+    cloud_str = f"{_format_number(float(metrics.get('avg_cloud_cover_pct', 0.0)), 1)}%"
+    return (
+        f"{prob_str} peak rain probability, "
+        f"{precip_str} total rain, "
+        f"{wind_str} average wind, "
+        f"{gust_str} peak gusts, "
+        f"{cloud_str} avg cloud cover"
+    )
+
+
+def format_favorites_comparison(result: dict[str, Any]) -> str:
+    """Deterministically render a favorites compare_golf_weather result in Python."""
+    if "error" in result:
+        return str(result["error"])
+
+    status = result.get("status")
+    target_date = result.get("date", "")
+    holes = result.get("holes", 18)
+    duration_hours = result.get("estimated_duration_hours", 4)
+    finish_by = result.get("finish_by")
+    cutoff_label = _format_cutoff_time(finish_by) if isinstance(finish_by, str) and ":" in finish_by else finish_by
+    ranked_courses = result.get("ranked_courses", [])
+
+    lines: list[str] = []
+    if status == "fallback":
+        lines.append(
+            f"No {holes}-hole (estimated {duration_hours}-hour) window qualified on {target_date} "
+            f"for any of the {len(ranked_courses)} favorite course(s) checked."
+        )
+        window_pairs = {
+            (c["best_window"]["start_time"], c["best_window"]["end_time"])
+            for c in ranked_courses
+            if c.get("best_window")
+        }
+        shared_range: str | None = None
+        if len(window_pairs) == 1:
+            start_iso, end_iso = next(iter(window_pairs))
+            shared_range = _format_window_time_range(start_iso, end_iso)
+            lines.append(
+                f"Shared unqualified fallback window (estimated {duration_hours} hours): {shared_range}"
+            )
+        for entry in ranked_courses:
+            bw = entry.get("best_window") or {}
+            metrics = bw.get("metrics") or {}
+            prefix = f"- {entry['course']}"
+            if shared_range is None and bw.get("start_time") and bw.get("end_time"):
+                win_range = _format_window_time_range(bw["start_time"], bw["end_time"])
+                lines.append(f"{prefix} (unqualified fallback {win_range}): {_format_metrics(metrics)}.")
+            else:
+                lines.append(f"{prefix}: {_format_metrics(metrics)}.")
+        if cutoff_label:
+            lines.append(
+                f"These unqualified fallback windows fit the {cutoff_label} cutoff "
+                "but miss your weather preferences."
+            )
+        else:
+            lines.append("These are unqualified fallback windows that miss your weather preferences.")
+    elif status == "ok":
+        lines.append(
+            f"Best weather among your {len(ranked_courses)} favorite course(s) checked on {target_date} "
+            f"({holes} holes, estimated {duration_hours} hours): {result.get('winner')}."
+        )
+        for entry in ranked_courses:
+            bw = entry.get("best_window") or {}
+            win_range = (
+                _format_window_time_range(bw["start_time"], bw["end_time"])
+                if bw.get("start_time") and bw.get("end_time")
+                else "n/a"
+            )
+            label = "qualifying" if entry.get("qualified") else "unqualified fallback"
+            metrics = bw.get("metrics") or {}
+            lines.append(f"- {entry['course']} ({label} {win_range}): {_format_metrics(metrics)}.")
+        if cutoff_label:
+            lines.append(f"All shown windows fit the {cutoff_label} cutoff.")
+    elif status == "tie":
+        tied = ", ".join(result.get("tied_courses", []))
+        lines.append(
+            f"Exact tie among your favorite courses on {target_date} "
+            f"({holes} holes, estimated {duration_hours} hours): {tied}."
+        )
+        for entry in ranked_courses:
+            bw = entry.get("best_window") or {}
+            win_range = (
+                _format_window_time_range(bw["start_time"], bw["end_time"])
+                if bw.get("start_time") and bw.get("end_time")
+                else "n/a"
+            )
+            label = "qualifying" if entry.get("qualified") else "unqualified fallback"
+            metrics = bw.get("metrics") or {}
+            lines.append(f"- {entry['course']} ({label} {win_range}): {_format_metrics(metrics)}.")
+        if cutoff_label:
+            lines.append(f"All shown windows fit the {cutoff_label} cutoff.")
+    elif status == "schedule_conflict":
+        cutoff_text = f" finishing by {cutoff_label}" if cutoff_label else ""
+        lines.append(
+            f"Schedule conflict: no hourly tee-off window fits a {holes}-hole "
+            f"(estimated {duration_hours}-hour) round{cutoff_text} on {target_date}."
+        )
+    else:
+        lines.append(f"No checked favorite course had usable forecast data for {target_date}.")
+
+    for item in result.get("schedule_conflicts", []):
+        lines.append(f"Schedule conflict — {item['course']}: {item['reason']}")
+    for item in result.get("insufficient_data", []):
+        lines.append(f"Insufficient data — {item['course']}: {item['reason']}")
+    for item in result.get("forecast_failures", []):
+        lines.append(f"Forecast failure — {item['course']}: {item['error']}")
+    return "\n".join(lines)
+
+
 def _build_comparison_summary(
     comparison: dict[str, Any],
     holes: int = 18,
@@ -346,8 +572,11 @@ def compare_golf_weather(
         holes: Number of holes to plan for: 9 (estimated 2 hours) or 18 (estimated 4 hours; default: 18).
         finish_by: Optional same-day San Diego local finish-by time (e.g. '4 p.m.', '4:30 PM', or '16:00').
     """
+    global _LAST_FAVORITES_RESULT
     if not isinstance(courses, list) or not courses:
         return {"error": "Provide a non-empty list of course names or aliases to compare."}
+
+    is_favorites = any(_is_favorites_token(raw_course) for raw_course in courses)
 
     try:
         round_prefs, finish_by_label, schedule_conflict_reason = _build_round_prefs(
@@ -357,7 +586,10 @@ def compare_golf_weather(
         target_date = resolve_target_date(date)
         catalog = load_courses(DEFAULT_COURSES_PATH)
     except ValueError as exc:
-        return {"error": str(exc)}
+        error_result = {"error": str(exc)}
+        if is_favorites:
+            _LAST_FAVORITES_RESULT = error_result
+        return error_result
 
     duration_hours = int(round_prefs["round_hours"])
     unique_courses: list[dict[str, Any]] = []
@@ -365,24 +597,41 @@ def compare_golf_weather(
     duplicates_removed: list[dict[str, str]] = []
     unresolved: list[dict[str, str]] = []
 
-    for raw_course in courses:
-        if not isinstance(raw_course, str) or not raw_course.strip():
-            unresolved.append({"query": str(raw_course), "reason": "Empty course name."})
-            continue
-        if "://" in raw_course:
-            unresolved.append({"query": raw_course, "reason": "Pass a course name or alias, not a URL."})
-            continue
+    if is_favorites:
+        if len(courses) != 1:
+            error_result = {
+                "error": (
+                    "Pass ['favorites'] by itself to compare your saved favorite courses, "
+                    "or pass explicit course names/aliases without 'favorites'."
+                )
+            }
+            _LAST_FAVORITES_RESULT = error_result
+            return error_result
         try:
-            resolved = resolve_course(raw_course, catalog)
-        except KeyError as exc:
-            unresolved.append({"query": raw_course, "reason": str(exc)})
-            continue
-        course_id = resolved["id"]
-        if course_id in seen_ids:
-            duplicates_removed.append({"query": raw_course, "canonical_course": resolved["name"]})
-            continue
-        seen_ids.add(course_id)
-        unique_courses.append(resolved)
+            unique_courses = load_favorites(DEFAULT_FAVORITES_PATH, catalog)
+        except ValueError as exc:
+            error_result = {"error": str(exc)}
+            _LAST_FAVORITES_RESULT = error_result
+            return error_result
+    else:
+        for raw_course in courses:
+            if not isinstance(raw_course, str) or not raw_course.strip():
+                unresolved.append({"query": str(raw_course), "reason": "Empty course name."})
+                continue
+            if "://" in raw_course:
+                unresolved.append({"query": raw_course, "reason": "Pass a course name or alias, not a URL."})
+                continue
+            try:
+                resolved = resolve_course(raw_course, catalog)
+            except KeyError as exc:
+                unresolved.append({"query": raw_course, "reason": str(exc)})
+                continue
+            course_id = resolved["id"]
+            if course_id in seen_ids:
+                duplicates_removed.append({"query": raw_course, "canonical_course": resolved["name"]})
+                continue
+            seen_ids.add(course_id)
+            unique_courses.append(resolved)
 
     if len(unique_courses) > MAX_COMPARISON_COURSES:
         names = [c["name"] for c in unique_courses]
@@ -432,6 +681,8 @@ def compare_golf_weather(
             duration_hours=duration_hours,
             finish_by=finish_by_label,
         )
+        if is_favorites:
+            _LAST_FAVORITES_RESULT = comparison
         return comparison
 
     course_entries: list[dict[str, Any]] = []
@@ -486,6 +737,8 @@ def compare_golf_weather(
             file=sys.stderr,
         )
         print(f"[DEBUG tool output] {comparison}", file=sys.stderr)
+    if is_favorites:
+        _LAST_FAVORITES_RESULT = comparison
     return comparison
 
 
@@ -538,8 +791,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--debug", action="store_true", help="Print tool input/output to stderr.")
     args = parser.parse_args(argv)
 
-    global _DEBUG
+    global _DEBUG, _LAST_FAVORITES_RESULT
     _DEBUG = bool(args.debug)
+    _LAST_FAVORITES_RESULT = None
 
     prompt = args.prompt or input("Ask about golf weather: ").strip()
     if not prompt:
@@ -548,7 +802,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         agent = build_agent(model_id=args.model, host=args.host)
-        print(_strip_thinking(str(agent(prompt))))
+        response_text = _strip_thinking(str(agent(prompt)))
+        if _LAST_FAVORITES_RESULT is not None:
+            print(format_favorites_comparison(_LAST_FAVORITES_RESULT))
+        else:
+            print(response_text)
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
