@@ -276,6 +276,15 @@
     }
   }
 
+  function createBookingLink(url) {
+    if (!isSafeHttpsUrl(url)) return null;
+    const link = el("a", "booking-link", "Open tee-time page");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    return link;
+  }
+
   function buildMetricsGrid(metrics) {
     const dl = el("dl", "metrics-grid");
     const items = [
@@ -376,8 +385,13 @@
     recheckBtn.type = "button";
     recheckBtn.id = "recheck-saved-btn";
     recheckBtn.style.marginTop = "0.5rem";
+    recheckBtn.style.marginRight = "0.75rem";
     recheckBtn.addEventListener("click", onRecheckSavedRound);
     savedRoundContentEl.appendChild(recheckBtn);
+    const bookingLink = createBookingLink(r.booking_url);
+    if (bookingLink) {
+      savedRoundContentEl.appendChild(bookingLink);
+    }
     syncSavedActionButtons();
   }
 
@@ -606,10 +620,8 @@
         );
       }
 
-      const link = el("a", "booking-link", "Open tee-time page");
-      link.href = item.url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
+      const link = createBookingLink(item.url);
+      if (!link) continue;
 
       li.appendChild(nameWrap);
       li.appendChild(link);

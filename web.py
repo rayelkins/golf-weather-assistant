@@ -38,7 +38,7 @@ from agent import (
     save_round,
 )
 from ranking import DEFAULT_ROUND_PREFERENCES
-from weather import fetch_forecast, load_courses
+from weather import fetch_forecast, load_courses, validate_booking_url
 
 APP_ROOT = Path(__file__).resolve().parent
 STATIC_DIR = APP_ROOT / "static"
@@ -220,8 +220,20 @@ def _resolve_ask_timeout(explicit_timeout: float | None) -> float:
     return parsed
 
 
-def _public_saved_round(saved: dict[str, Any]) -> dict[str, Any]:
+def _public_saved_round(
+    saved: dict[str, Any],
+    catalog: list[dict[str, Any]],
+) -> dict[str, Any]:
     """Return the browser-safe subset of a validated saved round."""
+    catalog_by_id = {
+        c["id"]: c for c in catalog if isinstance(c.get("id"), str)
+    }
+    course_record = catalog_by_id.get(saved["course_id"])
+    booking_url = (
+        validate_booking_url(course_record.get("booking_url"))
+        if course_record
+        else None
+    )
     return {
         "course_id": saved["course_id"],
         "course_name": saved["course_name"],
@@ -231,6 +243,7 @@ def _public_saved_round(saved: dict[str, Any]) -> dict[str, Any]:
         "start_time": saved["start_time"],
         "end_time": saved["end_time"],
         "saved_at": saved.get("saved_at"),
+        "booking_url": booking_url,
     }
 
 
@@ -264,7 +277,7 @@ def _get_saved_round_status(
         saved, _ = load_saved_round(saved_round_path, catalog)
     except ValueError as exc:
         return {"saved": False, "round": None, "error": _sanitize_saved_round_error(str(exc))}
-    return {"saved": True, "round": _public_saved_round(saved), "error": None}
+    return {"saved": True, "round": _public_saved_round(saved, catalog), "error": None}
 
 
 def create_app(
@@ -500,7 +513,7 @@ def create_app(
             return JSONResponse(
                 content={
                     "saved": True,
-                    "round": _public_saved_round(result["saved_round"]),
+                    "round": _public_saved_round(result["saved_round"], catalog),
                     "window": result["window"],
                 }
             )

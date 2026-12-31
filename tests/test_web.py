@@ -1109,6 +1109,167 @@ class SavedRoundEndpointTests(unittest.TestCase):
 
         self.assertEqual(results, [200])
 
+    def _write_fixed_catalog(self) -> Path:
+        catalog_path = self.tmp_path / "courses.json"
+        base = {
+            "location": "San Diego, CA",
+            "latitude": 32.7157,
+            "longitude": -117.1611,
+            "timezone": DEFAULT_TIMEZONE,
+            "verified": True,
+            "aliases": [],
+        }
+        courses = [
+            {
+                **base,
+                "id": "course-a",
+                "name": "Course Alpha",
+                "booking_url": "https://a.example.test/tee-times",
+            },
+            {
+                **base,
+                "id": "course-b",
+                "name": "Course Beta",
+                "booking_url": "https://b.example.test/tee-times",
+            },
+            {
+                **base,
+                "id": "course-missing",
+                "name": "Course Missing URL",
+            },
+            {
+                **base,
+                "id": "course-invalid-http",
+                "name": "Course HTTP URL",
+                "booking_url": "http://insecure.example.test/tee-times",
+            },
+            {
+                **base,
+                "id": "course-invalid-creds",
+                "name": "Course Credentialed URL",
+                "booking_url": "https://user:pass@creds.example.test/tee-times",
+            },
+        ]
+        catalog_path.write_text(json.dumps(courses), encoding="utf-8")
+        return catalog_path
+
+    def test_saved_round_booking_url_follows_saved_course_not_scorecard(self) -> None:
+        catalog_path = self._write_fixed_catalog()
+        app = create_app(
+            courses_path=catalog_path,
+            favorites_path=self.favorites_path,
+            saved_round_path=self.saved_round_path,
+            fetch_fn=lambda *a, **kw: _make_hourly(self.date),
+        )
+        client = TestClient(app)
+
+        save_resp = client.post(
+            "/api/saved-round",
+            json={
+                "course_id": "course-a",
+                "date": self.date,
+                "holes": 9,
+                "start_time": "10:00",
+            },
+        )
+        self.assertEqual(save_resp.status_code, 200)
+        self.assertEqual(
+            save_resp.json()["round"]["booking_url"],
+            "https://a.example.test/tee-times",
+        )
+
+        # Persisted saved_round.json must not include booking_url.
+        on_disk = json.loads(self.saved_round_path.read_text(encoding="utf-8"))
+        self.assertNotIn("booking_url", on_disk)
+
+        # Scorecard showing course B returns B's link without changing saved course A's link.
+        forecast_resp = client.post(
+            "/api/forecast",
+            json={
+                "mode": "courses",
+                "courses": ["course-b"],
+                "date": self.date,
+                "holes": 9,
+            },
+        )
+        self.assertEqual(forecast_resp.status_code, 200)
+        self.assertEqual(
+            forecast_resp.json()["booking_links"],
+            [
+                {
+                    "course_id": "course-b",
+                    "course": "Course Beta",
+                    "url": "https://b.example.test/tee-times",
+                    "is_fallback": False,
+                }
+            ],
+        )
+
+        get_resp = client.get("/api/saved-round")
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertEqual(get_resp.json()["round"]["course_id"], "course-a")
+        self.assertEqual(
+            get_resp.json()["round"]["booking_url"],
+            "https://a.example.test/tee-times",
+        )
+
+    def test_saved_round_omits_missing_and_invalid_booking_urls(self) -> None:
+        catalog_path = self._write_fixed_catalog()
+        app = create_app(
+            courses_path=catalog_path,
+            favorites_path=self.favorites_path,
+            saved_round_path=self.saved_round_path,
+            fetch_fn=lambda *a, **kw: _make_hourly(self.date),
+        )
+        client = TestClient(app)
+
+        for course_id in ("course-missing", "course-invalid-http", "course-invalid-creds"):
+            with self.subTest(course_id=course_id):
+                save_resp = client.post(
+                    "/api/saved-round",
+                    json={
+                        "course_id": course_id,
+                        "date": self.date,
+                        "holes": 9,
+                        "start_time": "10:00",
+                    },
+                )
+                self.assertEqual(save_resp.status_code, 200)
+                self.assertIsNone(save_resp.json()["round"]["booking_url"])
+
+                on_disk = json.loads(self.saved_round_path.read_text(encoding="utf-8"))
+                self.assertNotIn("booking_url", on_disk)
+
+                # Showing a course with a valid booking URL must not leak it onto the saved round.
+                forecast_resp = client.post(
+                    "/api/forecast",
+                    json={
+                        "mode": "courses",
+                        "courses": ["course-b"],
+                        "date": self.date,
+                        "holes": 9,
+                    },
+                )
+                self.assertEqual(forecast_resp.status_code, 200)
+                self.assertEqual(
+                    forecast_resp.json()["booking_links"][0]["url"],
+                    "https://b.example.test/tee-times",
+                )
+
+                get_resp = client.get("/api/saved-round")
+                self.assertEqual(get_resp.status_code, 200)
+                self.assertEqual(get_resp.json()["round"]["course_id"], course_id)
+                self.assertIsNone(get_resp.json()["round"]["booking_url"])
+
+    def test_app_js_reuses_booking_link_builder_for_saved_round_panel(self) -> None:
+        client = self._make_client(lambda *a, **kw: _make_hourly(self.date))
+        js_resp = client.get("/static/app.js")
+        self.assertEqual(js_resp.status_code, 200)
+        js = js_resp.text
+        self.assertIn("function createBookingLink(url)", js)
+        self.assertIn("createBookingLink(r.booking_url)", js)
+        self.assertIn("createBookingLink(item.url)", js)
+
 
 if __name__ == "__main__":
     unittest.main()
