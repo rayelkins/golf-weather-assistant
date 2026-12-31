@@ -21,8 +21,14 @@ Covers public golf courses in San Diego County—plus Pebble Beach Golf Links, T
   - Default round limits: `0.0 in` precipitation (with precipitation aligned to the preceding hour `(T-1h, T]`), `<= 20%` rain probability, `<= 15 mph` average sustained wind, and `<= 22 mph` peak gusts.
   - Strict ranking order shared by single-course and comparison flows (`window_rank_key`): total precipitation, max precipitation probability, peak wind gusts, average wind, average cloud cover, then earliest start time.
   - Qualifying windows always beat fallbacks. Exact ties are reported explicitly instead of picking a winner. Unqualified fallbacks are labeled clearly; trace rain (`<0.01 in`) is never rounded to `0.00 in`.
+  - Favorites comparisons (`format_favorites_comparison`) and single-course fallback results (`format_single_course_fallback`) are rendered deterministically in Python rather than using model paraphrase. Single-course fallbacks explicitly distinguish finishing before or fitting the requested cutoff from missing weather preferences (and omit cutoff wording when no cutoff was supplied).
   - Schedule conflicts (no hourly tee-off window fits the estimated duration and cutoff), unresolved courses, forecast failures, and insufficient data are reported separately rather than ranked as bad weather or weather fallbacks.
   - Recommendations are scoped strictly to successfully checked courses and never imply tee times are available to book.
+- **Verified booking links (optional)**:
+  - Catalog entries in `courses.json` may include an optional, manually verified `booking_url`. Python validates format only (`validate_booking_url`: absolute HTTPS URL with a host, no whitespace/control characters, and no embedded credentials). Format validation is not proof of ownership.
+  - Links are keyed strictly by canonical `course_id` from the structured tool result (never by passing `booking_url` to the model or string-matching model output or display names), so similarly named courses such as `balboa-park-golf-course` and `balboa-park-9-hole-course` cannot be mixed up.
+  - Python appends a labeled `"Check tee-time availability"` section only for courses shown with a weather window. Missing or invalid URLs are silently omitted without affecting the weather result. For unqualified fallbacks, links are marked as checking availability only, not a recommendation to book.
+  - The app never visits, scrapes, checks availability on, redirects to, or books through any booking URL.
 - **Minimal, local-first boundaries**:
   - Only two read-only runtime tools are exposed: `get_golf_weather` and `compare_golf_weather` (no browser, shell, or generic URL-fetch tools).
   - Inference runs explicitly against a local Ollama host (`localhost`, `127.0.0.1`, or `::1`).
@@ -36,12 +42,13 @@ golf-weather-assistant/
 ├── README.md
 ├── .gitignore
 ├── requirements.txt
-├── courses.json      # Course catalog mapping names and aliases to coordinates
-├── weather.py        # Open-Meteo HTTPS client, redirect rejection, validation
+├── courses.json      # Course catalog (coordinates, aliases, optional booking_url)
+├── weather.py        # Open-Meteo HTTPS client, redirect rejection, validation, booking URL format check
 ├── ranking.py        # Pure-Python scoring, round ranking, and comparison logic
 ├── agent.py          # Thin Strands + local Ollama CLI and the two tools
 └── tests/
     ├── fixtures/
+    │   ├── favorites_comparison_sample.json
     │   └── forecast_sample.json
     └── test_ranking.py
 ```
@@ -99,7 +106,7 @@ Then ask the agent to compare your favorites without naming them:
 python agent.py "Which of my favorite courses has the best weather for nine holes this Saturday? I need to finish by 4 p.m."
 ```
 
-When asked for your favorites, the agent passes `courses=['favorites']` to `compare_golf_weather`, and Python loads and validates `favorites.json` before making any forecast requests. Missing, empty, malformed, over-limit (more than 3), duplicate, or unknown IDs (including display names or aliases instead of exact canonical `id` values) return an actionable error with zero forecast requests. Nothing is silently truncated or substituted.
+When asked for your favorites, the agent passes `courses=['favorites']` to `compare_golf_weather`, and Python loads and validates `favorites.json` before making any forecast requests. Missing, empty, malformed, over-limit (more than 3), duplicate, or unknown IDs (including display names or aliases instead of exact canonical `id` values) return an actionable error with zero forecast requests. Nothing is silently truncated or substituted. Python renders favorites comparisons deterministically via `format_favorites_comparison` (including any applicable booking links) instead of printing model paraphrase.
 
 Pass `--debug` to print raw tool inputs and outputs to stderr so you can verify tool calls against the final answer:
 
