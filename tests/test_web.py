@@ -1957,6 +1957,138 @@ console.log(JSON.stringify({{
             ],
         )
 
+    def test_avg_wind_half_to_even_matches_python_reason_text(self) -> None:
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+
+        # Confirm Python reason formatting produces 5.2 mph for raw 5.25 mph.
+        from ranking import evaluate_round_window
+
+        date = "2027-01-02"
+        hourly = [
+            {
+                "time": f"{date}T{hour:02d}:00",
+                "temperature_f": 68.0,
+                "wind_mph": 5.0 if hour % 2 == 0 else 5.5,
+                "wind_gust_mph": 8.0,
+                "cloud_cover_pct": 15.0,
+                "precip_prob": 0.0,
+                "precip_in": 0.0,
+            }
+            for hour in range(24)
+        ]
+        win1 = evaluate_round_window(hourly, f"{date}T08:00", preferences={"round_hours": 2})
+        win2 = evaluate_round_window(hourly, f"{date}T09:00", preferences={"round_hours": 2})
+        self.assertEqual(win1["metrics"]["avg_wind_mph"], 5.25)
+        self.assertTrue(any("avg 5.2 mph" in r for r in win1["reasons"]), win1["reasons"])
+
+        repo_root = Path(__file__).resolve().parent.parent
+        app_js = (repo_root / "static" / "app.js").read_text(encoding="utf-8")
+        single_payload = {
+            "mode": "single",
+            "status": "ok",
+            "course": "Torrey Pines South",
+            "course_id": "torrey-pines-south",
+            "date": date,
+            "holes": 9,
+            "estimated_duration_hours": 2,
+            "finish_by": None,
+            "windows": [win1, win2],
+            "booking_links": [],
+        }
+
+        harness = f"""
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = String(tag).toUpperCase();
+    this.className = "";
+    this.textContent = "";
+    this.children = [];
+    this.attrs = {{}};
+    this.hidden = false;
+    this.disabled = false;
+    this.value = "";
+    this.style = {{}};
+  }}
+  get firstChild() {{ return this.children[0] || null; }}
+  appendChild(child) {{ this.children.push(child); return child; }}
+  removeChild(child) {{
+    const i = this.children.indexOf(child);
+    if (i >= 0) this.children.splice(i, 1);
+    return child;
+  }}
+  setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  addEventListener() {{}}
+  querySelector() {{ return null; }}
+  querySelectorAll() {{ return []; }}
+}}
+const elements = new Map();
+function getEl(id) {{
+  if (!elements.has(id)) elements.set(id, new FakeNode("div"));
+  return elements.get(id);
+}}
+global.document = {{
+  getElementById: getEl,
+  createElement: (tag) => new FakeNode(tag),
+  querySelectorAll: () => [],
+}};
+global.window = {{}};
+global.fetch = async () => ({{ ok: true, json: async () => ({{}}) }});
+const src = {json.dumps(app_js)}.replace(
+  "setDefaultDate();",
+  "global.__renderResults = renderResults; global.__buildMetricsGrid = buildMetricsGrid; return;"
+);
+eval(src);
+
+function findByClass(node, cls) {{
+  const out = [];
+  if ((node.className || "").split(/\\s+/).includes(cls)) out.push(node);
+  for (const child of node.children || []) out.push(...findByClass(child, cls));
+  return out;
+}}
+function findByTag(node, tag) {{
+  const out = [];
+  if (node.tagName === tag.toUpperCase()) out.push(node);
+  for (const child of node.children || []) out.push(...findByTag(child, tag));
+  return out;
+}}
+
+const payload = {json.dumps(single_payload)};
+global.__renderResults(payload);
+const results = getEl("results-content");
+
+const summaryLines = findByClass(results, "summary-line");
+const avgWindSummaryLine = summaryLines.find((n) => n.children[0].textContent === "Avg wind");
+const summaryAvgWind = avgWindSummaryLine ? avgWindSummaryLine.children[1].textContent : "";
+
+const reasonTexts = findByClass(results, "reasons-list")[0].children.map((n) => n.textContent);
+const altTable = findByClass(results, "alt-table")[0];
+const altFirstRow = findByTag(findByTag(altTable, "tbody")[0], "tr")[0];
+const altAvgWind = altFirstRow.children[3].textContent;
+
+const savedGrid = global.__buildMetricsGrid(payload.windows[0].metrics);
+const savedAvgWindLine = findByClass(savedGrid, "metric").find((n) => n.children[0].textContent === "Avg wind");
+const savedAvgWind = savedAvgWindLine ? savedAvgWindLine.children[1].textContent : "";
+
+console.log(JSON.stringify({{
+  summaryAvgWind,
+  altAvgWind,
+  savedAvgWind,
+  reasonTexts,
+}}));
+"""
+        proc = subprocess.run([node, "-e", harness], capture_output=True, text=True, check=True)
+        out = json.loads(proc.stdout)
+
+        self.assertEqual(out["summaryAvgWind"], "5.2 mph")
+        self.assertEqual(out["altAvgWind"], "5.2 mph")
+        self.assertEqual(out["savedAvgWind"], "5.2 mph")
+        self.assertTrue(any("avg 5.2 mph" in r for r in out["reasonTexts"]), out["reasonTexts"])
+
 
 if __name__ == "__main__":
     unittest.main()

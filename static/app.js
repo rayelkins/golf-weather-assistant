@@ -410,6 +410,22 @@
     return fixed.includes(".") ? fixed.replace(/\.?0+$/, "") : fixed;
   }
 
+  function formatHalfToEven(value, decimals) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return "n/a";
+    const factor = 10 ** decimals;
+    const scaled = Math.abs(num) * factor;
+    const floor = Math.floor(scaled);
+    const diff = scaled - floor;
+    const rounded =
+      Math.abs(diff - 0.5) <= 1e-12
+        ? (floor % 2 === 0 ? floor : floor + 1)
+        : Math.round(scaled);
+    const signed = (num < 0 ? -rounded : rounded) / factor;
+    const fixed = signed.toFixed(decimals);
+    return fixed.includes(".") ? fixed.replace(/\.?0+$/, "") : fixed;
+  }
+
   function formatPrecip(value) {
     const num = Number(value);
     if (!Number.isFinite(num)) return "n/a";
@@ -500,7 +516,7 @@
       {
         title: "Wind",
         rows: [
-          ["Avg wind", metrics ? `${formatNumber(metrics.avg_wind_mph, 1)} mph` : "n/a"],
+          ["Avg wind", metrics ? `${formatHalfToEven(metrics.avg_wind_mph, 1)} mph` : "n/a"],
           ["Peak gusts", metrics ? `${formatNumber(metrics.max_gust_mph, 1)} mph` : "n/a"],
         ],
       },
@@ -533,7 +549,7 @@
     const items = [
       ["Rain prob", metrics ? `${formatNumber(metrics.max_precip_prob, 0)}%` : "n/a"],
       ["Total rain", metrics ? formatPrecip(metrics.total_precip_in) : "n/a"],
-      ["Avg wind", metrics ? `${formatNumber(metrics.avg_wind_mph, 1)} mph` : "n/a"],
+      ["Avg wind", metrics ? `${formatHalfToEven(metrics.avg_wind_mph, 1)} mph` : "n/a"],
       ["Peak gusts", metrics ? `${formatNumber(metrics.max_gust_mph, 1)} mph` : "n/a"],
       ["Cloud cover", metrics ? `${formatNumber(metrics.avg_cloud_cover_pct, 1)}%` : "n/a"],
     ];
@@ -1057,7 +1073,7 @@
             tr.appendChild(el("td", "", formatWindowRange(win.start_time, win.end_time)));
             tr.appendChild(el("td", "", `${formatNumber(win.metrics.max_precip_prob, 0)}%`));
             tr.appendChild(el("td", "", formatPrecip(win.metrics.total_precip_in)));
-            tr.appendChild(el("td", "", `${formatNumber(win.metrics.avg_wind_mph, 1)} mph`));
+            tr.appendChild(el("td", "", `${formatHalfToEven(win.metrics.avg_wind_mph, 1)} mph`));
             tr.appendChild(el("td", "", `${formatNumber(win.metrics.max_gust_mph, 1)} mph`));
             tr.appendChild(el("td", "", `${formatNumber(win.metrics.avg_cloud_cover_pct, 1)}%`));
             tbody.appendChild(tr);
