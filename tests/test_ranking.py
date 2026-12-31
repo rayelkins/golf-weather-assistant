@@ -17,7 +17,7 @@ from agent import (
     _validate_local_ollama_host,
     compare_golf_weather,
     get_golf_weather,
-    parse_finish_by_hour,
+    parse_finish_by,
     resolve_target_date,
 )
 from ranking import evaluate_hour, rank_hourly, rank_rounds, rank_windows, score_hour
@@ -555,7 +555,7 @@ class ComparisonTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "fallback")
         self.assertIsNone(result["winner"])
-        self.assertIn("No 4-hour window qualified", result["summary"])
+        self.assertIn("No 18-hole (estimated 4-hour) window qualified", result["summary"])
         self.assertTrue(all(not c["qualified"] for c in result["ranked_courses"]))
         self.assertTrue(all(c["label"] == "no_qualifying_window" for c in result["ranked_courses"]))
 
@@ -642,93 +642,182 @@ class RoundDurationAndCutoffTests(unittest.TestCase):
             )
         return records
 
-    def test_dry_two_hour_round_fits_before_cutoff_but_four_hour_does_not(self) -> None:
+    def test_defaults_preserve_four_hour_behavior(self) -> None:
+        hours = self._make_day(dry_hours={7, 8, 9, 10, 11})
+        with patch("agent.fetch_forecast", return_value=hours):
+            single = get_golf_weather("Willowbrook", "2027-01-02")
+            comp = compare_golf_weather(["Willowbrook", "Balboa Park"], "2027-01-02")
+
+        self.assertEqual(single["holes"], 18)
+        self.assertEqual(single["estimated_duration_hours"], 4)
+        self.assertIsNone(single["finish_by"])
+        self.assertEqual(single["windows"][0]["start_time"], "2027-01-02T07:00:00-08:00")
+        self.assertEqual(single["windows"][0]["end_time"], "2027-01-02T11:00:00-08:00")
+
+        self.assertEqual(comp["holes"], 18)
+        self.assertEqual(comp["estimated_duration_hours"], 4)
+        self.assertIsNone(comp["finish_by"])
+
+    def test_dry_1400_start_fits_1600_for_nine_holes_not_18_and_not_1559(self) -> None:
         # Only 14:00-16:00 (precip hours 15:00 and 16:00) is dry; earlier hours are rainy/windy.
-        # A 2-hour round starting at 14:00 finishes at 16:00 (fits 4 p.m. cutoff).
-        # A 4-hour round starting at 14:00 finishes at 18:00 (exceeds 4 p.m. cutoff).
         hours = self._make_day(dry_hours={14, 15, 16})
 
-        two_hour = rank_rounds(hours, preferences={"round_hours": 2, "end_hour": 16})
-        self.assertEqual(two_hour["status"], "ok")
-        self.assertEqual(two_hour["windows"][0]["start_time"], "2027-01-02T14:00:00-08:00")
-        self.assertEqual(two_hour["windows"][0]["end_time"], "2027-01-02T16:00:00-08:00")
+        with patch("agent.fetch_forecast", return_value=hours):
+            nine_at_1600 = get_golf_weather(
+                "Willowbrook", "2027-01-02", holes=9, finish_by="16:00"
+            )
+            eighteen_at_1600 = get_golf_weather(
+                "Willowbrook", "2027-01-02", holes=18, finish_by="16:00"
+            )
+            nine_at_1559 = get_golf_weather(
+                "Willowbrook", "2027-01-02", holes=9, finish_by="15:59"
+            )
 
-        four_hour = rank_rounds(hours, preferences={"round_hours": 4, "end_hour": 16})
-        self.assertEqual(four_hour["status"], "fallback")
-        self.assertEqual(four_hour["windows"], [])
-        self.assertIn("No 4-hour window qualified", four_hour["fallback"]["explanation"])
+        # 9 holes (2h): 14:00 finishes exactly at 16:00 -> allowed.
+        self.assertEqual(nine_at_1600["status"], "ok")
+        self.assertEqual(nine_at_1600["holes"], 9)
+        self.assertEqual(nine_at_1600["estimated_duration_hours"], 2)
+        self.assertEqual(nine_at_1600["finish_by"], "16:00")
+        self.assertEqual(nine_at_1600["windows"][0]["start_time"], "2027-01-02T14:00:00-08:00")
+        self.assertEqual(nine_at_1600["windows"][0]["end_time"], "2027-01-02T16:00:00-08:00")
 
-    def test_parse_finish_by_hour_variants_and_errors(self) -> None:
-        self.assertEqual(parse_finish_by_hour("4 p.m."), 16)
-        self.assertEqual(parse_finish_by_hour("4pm"), 16)
-        self.assertEqual(parse_finish_by_hour("4:00 PM"), 16)
-        self.assertEqual(parse_finish_by_hour("16:00"), 16)
-        self.assertEqual(parse_finish_by_hour("16"), 16)
-        self.assertEqual(parse_finish_by_hour(16), 16)
-        self.assertEqual(parse_finish_by_hour("12 pm"), 12)
-        self.assertEqual(parse_finish_by_hour("9 am"), 9)
+        # 18 holes (4h): 14:00 would end at 18:00 -> excluded; only earlier bad windows fit 16:00.
+        self.assertEqual(eighteen_at_1600["status"], "fallback")
+        self.assertEqual(eighteen_at_1600["windows"], [])
+        self.assertLessEqual(eighteen_at_1600["fallback"]["window"]["end_time"], "2027-01-02T16:00:00-08:00")
 
-        for bad in ("4:30 pm", "sunset", "25:00", "", True):
+        # 9 holes (2h) with 15:59 cutoff: 14:00-16:00 exceeds cutoff by 1 minute -> excluded.
+        self.assertEqual(nine_at_1559["status"], "fallback")
+        self.assertEqual(nine_at_1559["windows"], [])
+        self.assertLessEqual(nine_at_1559["fallback"]["window"]["end_time"], "2027-01-02T15:59:00-08:00")
+
+    def test_schedule_conflict_is_separate_from_fallback_and_insufficient_data(self) -> None:
+        # 1. Weather fallback never exceeds cutoff.
+        wet_day = self._make_day(dry_hours=set())
+        fb = rank_rounds(wet_day, preferences={"round_hours": 2, "finish_by_minutes": 16 * 60})
+        self.assertEqual(fb["status"], "fallback")
+        self.assertLessEqual(fb["fallback"]["window"]["end_time"], "2027-01-02T16:00:00-08:00")
+
+        # 2. Sparse day where no candidate fits the schedule -> schedule_conflict (not insufficient_data).
+        late_only = self._make_day(dry_hours={15, 16, 17}, hours=range(15, 19))
+        conflict = rank_rounds(late_only, preferences={"round_hours": 2, "finish_by_minutes": 16 * 60})
+        self.assertEqual(conflict["status"], "schedule_conflict")
+        self.assertEqual(conflict["fallback"]["label"], "schedule_conflict")
+        self.assertIsNone(conflict["fallback"]["window"])
+        self.assertIn("Schedule conflict", conflict["fallback"]["explanation"])
+
+        # 3. Cutoff too tight for any start from 07:00 -> schedule_conflict without fetch.
+        with patch("agent.fetch_forecast") as mock_fetch:
+            too_tight = get_golf_weather(
+                "Willowbrook", "2027-01-02", holes=18, finish_by="10:00"
+            )
+        mock_fetch.assert_not_called()
+        self.assertEqual(too_tight["status"], "schedule_conflict")
+        self.assertEqual(too_tight["fallback"]["label"], "schedule_conflict")
+        self.assertIsNone(too_tight["fallback"]["window"])
+
+        # 4. Candidate fits schedule but forecast hours/fields are missing -> insufficient_data preserved.
+        missing_day = [
+            {
+                "time": f"2027-01-02T{h:02d}:00:00-08:00",
+                "temperature_f": 68.0,
+                "wind_mph": 5.0,
+                "wind_gust_mph": 9.0,
+                "cloud_cover_pct": 15.0,
+                "precip_prob": 0.0,
+                "precip_in": None,
+            }
+            for h in range(7, 13)
+        ]
+        insufficient = rank_rounds(
+            missing_day, preferences={"round_hours": 2, "finish_by_minutes": 16 * 60}
+        )
+        self.assertEqual(insufficient["status"], "insufficient_data")
+        self.assertEqual(insufficient["fallback"]["label"], "insufficient_data")
+        self.assertIsNone(insufficient["fallback"]["window"])
+
+    def test_parse_finish_by_variants_and_errors(self) -> None:
+        self.assertEqual(parse_finish_by("4 p.m."), (16 * 60, "16:00"))
+        self.assertEqual(parse_finish_by("4pm"), (16 * 60, "16:00"))
+        self.assertEqual(parse_finish_by("4:00 PM"), (16 * 60, "16:00"))
+        self.assertEqual(parse_finish_by("4:30 PM"), (16 * 60 + 30, "16:30"))
+        self.assertEqual(parse_finish_by("16:00"), (16 * 60, "16:00"))
+        self.assertEqual(parse_finish_by("15:59"), (15 * 60 + 59, "15:59"))
+        self.assertEqual(parse_finish_by("12 pm"), (12 * 60, "12:00"))
+        self.assertEqual(parse_finish_by("9:15 a.m."), (9 * 60 + 15, "09:15"))
+
+        for bad in ("by 4", "4", "16", "before dark", "sunset", "25:00", "13:00 PM", "", True, 16):
             with self.assertRaises(ValueError):
-                parse_finish_by_hour(bad)  # type: ignore[arg-type]
+                parse_finish_by(bad)  # type: ignore[arg-type]
 
-    def test_both_tools_apply_duration_and_finish_by_consistently(self) -> None:
-        # Willowbrook is dry 14:00-16:00; Balboa Park is rainy/windy all day.
+    def test_both_tools_apply_holes_and_finish_by_consistently(self) -> None:
+        # Willowbrook is dry 14:00-16:00; Balboa Park only has late hours (schedule conflict).
         willowbrook_day = self._make_day(dry_hours={14, 15, 16})
-        balboa_day = self._make_day(dry_hours=set())
+        balboa_late = self._make_day(dry_hours={15, 16, 17}, hours=range(15, 19))
 
         def fake_fetch(course: dict[str, object], **_: object) -> list[dict[str, object]]:
-            return willowbrook_day if course["id"] == "willowbrook-golf-course" else balboa_day
+            return willowbrook_day if course["id"] == "willowbrook-golf-course" else balboa_late
 
         with patch("agent.fetch_forecast", side_effect=fake_fetch):
             comp = compare_golf_weather(
                 ["Willowbrook", "Balboa Park"],
                 "2027-01-02",
-                round_hours=2,
+                holes=9,
                 finish_by="4 p.m.",
             )
             single = get_golf_weather(
                 "Willowbrook",
                 "2027-01-02",
-                round_hours=2,
+                holes=9,
                 finish_by="4 p.m.",
             )
 
         self.assertEqual(comp["status"], "ok")
         self.assertEqual(comp["winner"], "Willowbrook Golf Course")
-        self.assertEqual(comp["round_hours"], 2)
-        self.assertEqual(comp["finish_by_hour"], 16)
-        self.assertEqual(comp["ranked_courses"][0]["best_window"]["end_time"], "2027-01-02T16:00:00-08:00")
+        self.assertEqual(comp["holes"], 9)
+        self.assertEqual(comp["estimated_duration_hours"], 2)
+        self.assertEqual(comp["finish_by"], "16:00")
+        self.assertEqual(len(comp["ranked_courses"]), 1)
+        self.assertEqual(
+            comp["ranked_courses"][0]["best_window"]["end_time"], "2027-01-02T16:00:00-08:00"
+        )
+        # Schedule conflict stays visible but unranked.
+        self.assertEqual(len(comp["schedule_conflicts"]), 1)
+        self.assertEqual(comp["schedule_conflicts"][0]["course"], "Balboa Park Golf Course")
+        self.assertEqual(comp["insufficient_data"], [])
 
         self.assertEqual(single["status"], "ok")
-        self.assertEqual(single["round_hours"], 2)
-        self.assertEqual(single["finish_by_hour"], 16)
+        self.assertEqual(single["holes"], 9)
+        self.assertEqual(single["estimated_duration_hours"], 2)
+        self.assertEqual(single["finish_by"], "16:00")
         self.assertEqual(single["windows"][0]["start_time"], "2027-01-02T14:00:00-08:00")
         self.assertEqual(single["windows"][0]["end_time"], "2027-01-02T16:00:00-08:00")
 
-    def test_compare_fallback_summary_uses_requested_duration(self) -> None:
+    def test_compare_fallback_summary_uses_requested_holes(self) -> None:
         wet_day = self._make_day(dry_hours=set())
         with patch("agent.fetch_forecast", return_value=wet_day):
             comp = compare_golf_weather(
                 ["Willowbrook", "Balboa Park"],
                 "2027-01-02",
-                round_hours=2,
+                holes=9,
                 finish_by="16:00",
             )
         self.assertEqual(comp["status"], "fallback")
-        self.assertIn("No 2-hour window qualified", comp["summary"])
+        self.assertIn("No 9-hole (estimated 2-hour) window qualified", comp["summary"])
 
-    def test_invalid_duration_or_cutoff_rejected_before_fetch(self) -> None:
+    def test_invalid_holes_or_ambiguous_cutoff_trigger_no_forecast_requests(self) -> None:
         with patch("agent.fetch_forecast") as mock_fetch:
-            bad_duration = get_golf_weather("Willowbrook", "2027-01-02", round_hours=0)
-            bad_cutoff = compare_golf_weather(["Willowbrook"], "2027-01-02", finish_by="4:30 pm")
-            too_tight = compare_golf_weather(
-                ["Willowbrook"], "2027-01-02", round_hours=4, finish_by="10:00"
+            bad_holes = get_golf_weather("Willowbrook", "2027-01-02", holes=12)
+            bool_holes = compare_golf_weather(["Willowbrook"], "2027-01-02", holes=True)  # type: ignore[arg-type]
+            by_four = compare_golf_weather(["Willowbrook"], "2027-01-02", finish_by="by 4")
+            bare_16 = get_golf_weather("Willowbrook", "2027-01-02", finish_by="16")
+            bare_16_cmp = compare_golf_weather(["Willowbrook"], "2027-01-02", finish_by="16")
+            before_dark = compare_golf_weather(
+                ["Willowbrook"], "2027-01-02", finish_by="before dark"
             )
         mock_fetch.assert_not_called()
-        self.assertIn("error", bad_duration)
-        self.assertIn("error", bad_cutoff)
-        self.assertIn("error", too_tight)
+        for resp in (bad_holes, bool_holes, by_four, bare_16, bare_16_cmp, before_dark):
+            self.assertIn("error", resp)
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ DEFAULT_ROUND_PREFERENCES: dict[str, Any] = {
     "timezone": SAN_DIEGO_TZ,
     "start_hour": 7,
     "end_hour": 18,
+    "finish_by_minutes": None,
     "max_precip_in_per_hour": 0.0,
     "max_precip_total_in": 0.0,
     "max_precip_prob": 20.0,
@@ -258,6 +259,7 @@ def compare_course_rounds(entries: list[Mapping[str, Any]]) -> dict[str, Any]:
     """
     qualifying: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     fallbacks: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    schedule_conflicts: list[dict[str, Any]] = []
     insufficient: list[dict[str, Any]] = []
 
     for entry in entries:
@@ -302,6 +304,18 @@ def compare_course_rounds(entries: list[Mapping[str, Any]]) -> dict[str, Any]:
                     },
                 )
             )
+        elif status == "schedule_conflict":
+            fb = ranked.get("fallback") or {}
+            schedule_conflicts.append(
+                {
+                    "course": course_name,
+                    "location": location,
+                    "reason": fb.get(
+                        "explanation",
+                        "Schedule conflict: no hourly tee-off window fits the requested duration and finish-by cutoff.",
+                    ),
+                }
+            )
         else:
             fb = ranked.get("fallback") or {}
             insufficient.append(
@@ -325,6 +339,7 @@ def compare_course_rounds(entries: list[Mapping[str, Any]]) -> dict[str, Any]:
                 "winner": None,
                 "tied_courses": tied,
                 "ranked_courses": ranked_courses,
+                "schedule_conflicts": schedule_conflicts,
                 "insufficient_data": insufficient,
             }
         return {
@@ -332,6 +347,7 @@ def compare_course_rounds(entries: list[Mapping[str, Any]]) -> dict[str, Any]:
             "winner": tied[0],
             "tied_courses": [],
             "ranked_courses": ranked_courses,
+            "schedule_conflicts": schedule_conflicts,
             "insufficient_data": insufficient,
         }
 
@@ -341,6 +357,17 @@ def compare_course_rounds(entries: list[Mapping[str, Any]]) -> dict[str, Any]:
             "winner": None,
             "tied_courses": [],
             "ranked_courses": ranked_courses,
+            "schedule_conflicts": schedule_conflicts,
+            "insufficient_data": insufficient,
+        }
+
+    if schedule_conflicts:
+        return {
+            "status": "schedule_conflict",
+            "winner": None,
+            "tied_courses": [],
+            "ranked_courses": [],
+            "schedule_conflicts": schedule_conflicts,
             "insufficient_data": insufficient,
         }
 
@@ -349,6 +376,7 @@ def compare_course_rounds(entries: list[Mapping[str, Any]]) -> dict[str, Any]:
         "winner": None,
         "tied_courses": [],
         "ranked_courses": [],
+        "schedule_conflicts": schedule_conflicts,
         "insufficient_data": insufficient,
     }
 
@@ -383,6 +411,9 @@ def rank_rounds(
     tz = ZoneInfo(str(prefs["timezone"]))
     start_bound = int(prefs["start_hour"])
     end_bound = int(prefs["end_hour"])
+    raw_finish_by_minutes = prefs.get("finish_by_minutes")
+    cutoff_minutes = end_bound * 60 if raw_finish_by_minutes is None else int(raw_finish_by_minutes)
+    cutoff_label = f"{cutoff_minutes // 60:02d}:{cutoff_minutes % 60:02d}"
     max_precip_hr = float(prefs["max_precip_in_per_hour"])
     max_precip_total = float(prefs["max_precip_total_in"])
     max_precip_prob = float(prefs["max_precip_prob"])
@@ -408,12 +439,10 @@ def rank_rounds(
 
     for start_dt in sorted(by_hour):
         end_dt = start_dt + timedelta(hours=round_hours)
-        # Enforce local tee-time bounds (round must start >= start_bound and finish <= end_bound).
+        # Enforce local tee-time bounds (round must start >= start_bound and finish <= cutoff_minutes).
         if start_dt.hour < start_bound:
             continue
-        if end_dt.date() != start_dt.date() or end_dt.hour > end_bound or (
-            end_dt.hour == end_bound and end_dt.minute > 0
-        ):
+        if end_dt.date() != start_dt.date() or end_dt.hour * 60 + end_dt.minute > cutoff_minutes:
             continue
 
         play_dts = [start_dt + timedelta(hours=offset) for offset in range(round_hours)]
@@ -551,9 +580,25 @@ def rank_rounds(
             "fallback": None,
         }
 
-    # No qualifying window: distinguish missing data from preference misses.
+    # No qualifying window: distinguish schedule conflicts, missing data, and preference misses.
     if not complete_disqualified:
         if not disqualified:
+            schedule_impossible = start_bound * 60 + round_hours * 60 > cutoff_minutes
+            if by_hour or schedule_impossible:
+                explanation = (
+                    f"Schedule conflict: no hourly tee-off window fits an estimated "
+                    f"{round_hours}-hour round finishing by {cutoff_label}."
+                )
+                return {
+                    "status": "schedule_conflict",
+                    "windows": [],
+                    "disqualified": disqualified,
+                    "fallback": {
+                        "label": "schedule_conflict",
+                        "window": None,
+                        "explanation": explanation,
+                    },
+                }
             explanation = (
                 f"Insufficient data: no complete {round_hours}-hour forecast windows "
                 "fell within tee-time hours."
