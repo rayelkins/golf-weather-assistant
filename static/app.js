@@ -635,6 +635,10 @@
       recheckBtn.disabled = state.savedBusy;
       recheckBtn.textContent = state.savedBusy ? "Rechecking..." : "Recheck saved round";
     }
+    const clearBtn = document.getElementById("clear-saved-btn");
+    if (clearBtn) {
+      clearBtn.disabled = state.savedBusy;
+    }
   }
 
   function renderSavedRoundPanel() {
@@ -661,6 +665,13 @@
     recheckBtn.style.marginRight = "0.75rem";
     recheckBtn.addEventListener("click", onRecheckSavedRound);
     savedRoundContentEl.appendChild(recheckBtn);
+    const clearBtn = el("button", "secondary-btn", "Clear saved round");
+    clearBtn.type = "button";
+    clearBtn.id = "clear-saved-btn";
+    clearBtn.style.marginTop = "0.5rem";
+    clearBtn.style.marginRight = "0.75rem";
+    clearBtn.addEventListener("click", onClearSavedRound);
+    savedRoundContentEl.appendChild(clearBtn);
     const bookingLink = createBookingLink(r.booking_url);
     if (bookingLink) {
       savedRoundContentEl.appendChild(bookingLink);
@@ -826,6 +837,40 @@
         "info",
         "Inconclusive — unable to reach the local server to recheck the saved round.",
         []
+      );
+    } finally {
+      state.savedBusy = false;
+      syncSavedActionButtons();
+    }
+  }
+
+  async function onClearSavedRound() {
+    if (state.savedBusy || !state.savedRound) return;
+    const currentDesc = formatSavedRoundSummary(state.savedRound);
+    const confirmed = window.confirm(`Clear your saved round?\n\n${currentDesc}`);
+    if (!confirmed) return;
+
+    state.savedBusy = true;
+    syncSavedActionButtons();
+    setSavedRoundFeedback("info", "Clearing saved round...", []);
+    try {
+      const resp = await fetch("/api/saved-round", { method: "DELETE" });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setSavedRoundFeedback(
+          "error",
+          data.error || "Could not clear the saved round. Your saved round was kept."
+        );
+        return;
+      }
+      state.savedRound = null;
+      state.savedRoundError = null;
+      renderSavedRoundPanel();
+      setSavedRoundFeedback("ok", "Saved round cleared.", []);
+    } catch {
+      setSavedRoundFeedback(
+        "error",
+        "Unable to reach the local server. Your saved round was kept."
       );
     } finally {
       state.savedBusy = false;

@@ -49,7 +49,7 @@ DEFAULT_PORT = 8000
 DEFAULT_ASK_TIMEOUT_SECONDS = 90.0
 MAX_PROMPT_LENGTH = 500
 ASK_BUSY_MESSAGE = "The previous request is still running. Wait a moment, or use Check weather."
-SAVED_ROUND_BUSY_MESSAGE = "A save or recheck is already running. Wait a moment and try again."
+SAVED_ROUND_BUSY_MESSAGE = "A save, recheck, or clear is already running. Wait a moment and try again."
 FAVORITES_BUSY_MESSAGE = "Favorites are already being saved. Wait a moment and try again."
 
 
@@ -578,6 +578,37 @@ def create_app(
                     "saved": True,
                     "round": _public_saved_round(result["saved_round"], catalog),
                     "window": result["window"],
+                }
+            )
+        finally:
+            saved_round_lock.release()
+
+    @app.delete("/api/saved-round")
+    def delete_saved_round() -> JSONResponse:
+        if not saved_round_lock.acquire(blocking=False):
+            return JSONResponse(
+                status_code=409,
+                content={"error": SAVED_ROUND_BUSY_MESSAGE},
+            )
+        try:
+            try:
+                active_saved_round_path.unlink()
+                cleared = True
+            except FileNotFoundError:
+                cleared = False
+            except OSError:
+                return JSONResponse(
+                    status_code=500,
+                    content={
+                        "error": "saved_round.json could not be removed. Check file or directory permissions and try again."
+                    },
+                )
+            return JSONResponse(
+                content={
+                    "saved": False,
+                    "round": None,
+                    "error": None,
+                    "cleared": cleared,
                 }
             )
         finally:

@@ -1143,11 +1143,79 @@ class SavedRoundEndpointTests(unittest.TestCase):
                 },
             )
             self.assertEqual(overlap_save.status_code, 409)
+            overlap_clear = client.delete("/api/saved-round")
+            self.assertEqual(overlap_clear.status_code, 409)
         finally:
             release.set()
             t.join(timeout=5.0)
 
         self.assertEqual(results, [200])
+
+    def test_delete_saved_round_missing_valid_corrupted_and_oserror(self) -> None:
+        fetch_calls: list[str] = []
+        client = self._make_client(
+            lambda *a, **kw: (fetch_calls.append("fetch"), _make_hourly(self.date))[1]
+        )
+
+        # Missing file is idempotent and performs no fetch.
+        r_missing = client.delete("/api/saved-round")
+        self.assertEqual(r_missing.status_code, 200)
+        self.assertEqual(
+            r_missing.json(),
+            {"saved": False, "round": None, "error": None, "cleared": False},
+        )
+        self.assertEqual(fetch_calls, [])
+
+        # Save a valid round, then clear it without fetching.
+        r_save = client.post(
+            "/api/saved-round",
+            json={
+                "course_id": "torrey-pines-south",
+                "date": self.date,
+                "holes": 9,
+                "start_time": "10:00",
+            },
+        )
+        self.assertEqual(r_save.status_code, 200)
+        self.assertTrue(self.saved_round_path.exists())
+        fetch_calls.clear()
+
+        r_clear = client.delete("/api/saved-round")
+        self.assertEqual(r_clear.status_code, 200)
+        self.assertEqual(
+            r_clear.json(),
+            {"saved": False, "round": None, "error": None, "cleared": True},
+        )
+        self.assertFalse(self.saved_round_path.exists())
+        self.assertEqual(fetch_calls, [])
+
+        r_get = client.get("/api/saved-round")
+        self.assertEqual(r_get.status_code, 200)
+        self.assertEqual(r_get.json(), {"saved": False, "round": None, "error": None})
+
+        # Corrupted file can also be cleared.
+        self.saved_round_path.write_text("{broken json", encoding="utf-8")
+        r_clear_corrupt = client.delete("/api/saved-round")
+        self.assertEqual(r_clear_corrupt.status_code, 200)
+        self.assertTrue(r_clear_corrupt.json()["cleared"])
+        self.assertFalse(self.saved_round_path.exists())
+
+        # OSError returns 500 without leaking local paths.
+        self.saved_round_path.write_text("{}", encoding="utf-8")
+        with patch.object(Path, "unlink", side_effect=PermissionError(f"denied {self.tmp_path}")):
+            r_err = client.delete("/api/saved-round")
+        self.assertEqual(r_err.status_code, 500)
+        self.assertNotIn(str(self.tmp_path), r_err.json()["error"])
+        self.assertTrue(self.saved_round_path.exists())
+
+    def test_app_js_wires_clear_saved_round_button(self) -> None:
+        client = self._make_client(lambda *a, **kw: _make_hourly(self.date))
+        js = client.get("/static/app.js").text
+        self.assertIn("clear-saved-btn", js)
+        self.assertIn("Clear saved round", js)
+        self.assertIn("onClearSavedRound", js)
+        self.assertIn('fetch("/api/saved-round", { method: "DELETE" })', js)
+        self.assertIn("Clear your saved round?", js)
 
     def _write_fixed_catalog(self) -> Path:
         catalog_path = self.tmp_path / "courses.json"
