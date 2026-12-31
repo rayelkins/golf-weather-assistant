@@ -271,39 +271,35 @@ def compare_course_rounds(entries: list[Mapping[str, Any]]) -> dict[str, Any]:
         if status == "ok" and ranked.get("windows"):
             best = ranked["windows"][0]
             key = window_rank_key(best)
-            qualifying.append(
-                (
-                    key,
-                    {
-                        "course": course_name,
-                        "location": location,
-                        "status": "ok",
-                        "qualified": True,
-                        "label": "qualifying_window",
-                        "best_window": best,
-                        "reasons": list(best.get("reasons", [])),
-                    },
-                )
-            )
+            item: dict[str, Any] = {
+                "course": course_name,
+                "location": location,
+                "status": "ok",
+                "qualified": True,
+                "label": "qualifying_window",
+                "best_window": best,
+                "reasons": list(best.get("reasons", [])),
+            }
+            if "course_id" in entry and entry["course_id"]:
+                item["course_id"] = str(entry["course_id"])
+            qualifying.append((key, item))
         elif status == "fallback" and ranked.get("fallback") and ranked["fallback"].get("window"):
             fb = ranked["fallback"]
             best = fb["window"]
             key = window_rank_key(best)
-            fallbacks.append(
-                (
-                    key,
-                    {
-                        "course": course_name,
-                        "location": location,
-                        "status": "fallback",
-                        "qualified": False,
-                        "label": fb.get("label", "no_qualifying_window"),
-                        "best_window": best,
-                        "reasons": list(best.get("reasons", [])),
-                        "explanation": fb.get("explanation", ""),
-                    },
-                )
-            )
+            item = {
+                "course": course_name,
+                "location": location,
+                "status": "fallback",
+                "qualified": False,
+                "label": fb.get("label", "no_qualifying_window"),
+                "best_window": best,
+                "reasons": list(best.get("reasons", [])),
+                "explanation": fb.get("explanation", ""),
+            }
+            if "course_id" in entry and entry["course_id"]:
+                item["course_id"] = str(entry["course_id"])
+            fallbacks.append((key, item))
         elif status == "schedule_conflict":
             fb = ranked.get("fallback") or {}
             schedule_conflicts.append(

@@ -43,6 +43,24 @@ class _NoRedirectHandler(HTTPRedirectHandler):
 _OPENER = build_opener(_NoRedirectHandler)
 
 
+def validate_booking_url(raw_url: Any) -> str | None:
+    """Return raw_url if it is an absolute HTTPS URL with a host and no credentials.
+
+    Format validation is not proof of ownership; provenance comes from manual
+    verification before adding a URL to courses.json.
+    """
+    if not isinstance(raw_url, str) or not raw_url:
+        return None
+    if raw_url != raw_url.strip() or any(ch.isspace() or ord(ch) < 32 for ch in raw_url):
+        return None
+    parsed = urlparse(raw_url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return None
+    return raw_url
+
+
 def load_courses(path: str | Path = "courses.json") -> list[dict[str, Any]]:
     """Load golf course metadata from a JSON file."""
     with Path(path).open("r", encoding="utf-8") as fh:

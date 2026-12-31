@@ -67,7 +67,8 @@
     "latitude": 32.7257622,
     "longitude": -117.137457,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://www.sandiego.gov/park-and-recreation/golf/bpgolf"
   },
   {
     "id": "colina-park-golf-course",
@@ -91,7 +92,8 @@
     "latitude": 32.7988753,
     "longitude": -117.2171495,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://missionbaygolfcourse.foretee.com/"
   },
   {
     "id": "mission-trails-golf-course",
@@ -165,7 +167,8 @@
     "latitude": 32.7421098,
     "longitude": -117.2106044,
     "timezone": "America/Los_Angeles",
-    "verified": true
+    "verified": true,
+    "booking_url": "https://foreupsoftware.com/index.php/booking/18908/614"
   },
   {
     "id": "torrey-pines-north",

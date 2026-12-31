@@ -20,6 +20,7 @@ from agent import (
     _build_system_prompt,
     _validate_local_ollama_host,
     compare_golf_weather,
+    format_booking_links,
     format_favorites_comparison,
     get_golf_weather,
     main as agent_main,
@@ -38,6 +39,7 @@ from weather import (
     load_fixture_forecasts,
     normalize_open_meteo_hourly,
     resolve_course,
+    validate_booking_url,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1034,6 +1036,253 @@ class FavoritesTests(unittest.TestCase):
             rc = agent_main(["Compare Willowbrook and Balboa Park on 2027-01-02"])
         self.assertEqual(rc, 0)
         self.assertEqual(buf.getvalue().strip(), model_text)
+
+
+class BookingLinkTests(unittest.TestCase):
+    @staticmethod
+    def _make_day(
+        date_str: str = "2027-01-02",
+        *,
+        wind: float = 5.0,
+        gust: float = 9.0,
+        cloud: float = 15.0,
+        precip_prob: float = 0.0,
+        precip_in: float = 0.0,
+        hours: range = range(7, 15),
+    ) -> list[dict[str, object]]:
+        return [
+            {
+                "time": f"{date_str}T{h:02d}:00:00-08:00",
+                "temperature_f": 68.0,
+                "wind_mph": wind,
+                "wind_gust_mph": gust,
+                "cloud_cover_pct": cloud,
+                "precip_prob": precip_prob,
+                "precip_in": precip_in,
+            }
+            for h in hours
+        ]
+
+    @staticmethod
+    def _sample_catalog() -> list[dict[str, object]]:
+        return [
+            {
+                "id": "balboa-park-golf-course",
+                "name": "Balboa Park Golf Course",
+                "aliases": ["balboa park", "balboa park 18"],
+                "location": "San Diego, CA",
+                "latitude": 32.7257622,
+                "longitude": -117.137457,
+                "timezone": "America/Los_Angeles",
+                "verified": True,
+                "booking_url": "https://example.invalid/balboa-18",
+            },
+            {
+                "id": "balboa-park-9-hole-course",
+                "name": "Balboa Park 9-Hole Course",
+                "aliases": ["balboa park 9", "balboa park executive"],
+                "location": "San Diego, CA",
+                "latitude": 32.7257622,
+                "longitude": -117.137457,
+                "timezone": "America/Los_Angeles",
+                "verified": True,
+                "booking_url": "https://example.invalid/balboa-9",
+            },
+            {
+                "id": "mission-bay-golf-course",
+                "name": "Mission Bay Golf Course",
+                "aliases": ["mission bay"],
+                "location": "San Diego, CA",
+                "latitude": 32.7988753,
+                "longitude": -117.2171495,
+                "timezone": "America/Los_Angeles",
+                "verified": True,
+                "booking_url": "https://example.invalid/mission-bay",
+            },
+        ]
+
+    def test_alias_resolves_exact_canonical_booking_url_without_mixing_balboa_entries(self) -> None:
+        catalog = self._sample_catalog()
+        day = self._make_day()
+
+        with patch("agent.load_courses", return_value=catalog), patch(
+            "agent.fetch_forecast", return_value=day
+        ), patch("weather._OPENER.open") as mock_open:
+            nine_result = get_golf_weather("balboa park 9", "2027-01-02", holes=9)
+            eighteen_result = get_golf_weather("balboa park 18", "2027-01-02", holes=18)
+
+            self.assertEqual(nine_result["course_id"], "balboa-park-9-hole-course")
+            self.assertEqual(eighteen_result["course_id"], "balboa-park-golf-course")
+            # URL is never returned inside the tool payload to the model.
+            self.assertNotIn("booking_url", nine_result)
+            self.assertNotIn("booking_url", eighteen_result)
+
+            nine_links = format_booking_links(nine_result, catalog=catalog)
+            eighteen_links = format_booking_links(eighteen_result, catalog=catalog)
+
+        mock_open.assert_not_called()
+        self.assertIn("Check tee-time availability — https://example.invalid/balboa-9", nine_links)
+        self.assertNotIn("balboa-18", nine_links)
+        self.assertIn("Check tee-time availability — https://example.invalid/balboa-18", eighteen_links)
+        self.assertNotIn("balboa-9", eighteen_links)
+
+    def test_favorites_named_comparison_and_single_course_cli_render_each_link_once(self) -> None:
+        catalog = self._sample_catalog()
+        calmer = self._make_day(wind=5.0, gust=8.0, cloud=10.0)
+        breezier = self._make_day(wind=9.0, gust=15.0, cloud=25.0)
+
+        def fake_fetch(course: dict[str, object], **_: object) -> list[dict[str, object]]:
+            return calmer if course["id"] == "mission-bay-golf-course" else breezier
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fav_path = Path(tmpdir) / "favorites.json"
+            fav_path.write_text(
+                json.dumps(["mission-bay-golf-course", "balboa-park-9-hole-course"]),
+                encoding="utf-8",
+            )
+            with patch("agent.DEFAULT_FAVORITES_PATH", fav_path), patch(
+                "agent.load_courses", return_value=catalog
+            ), patch("agent.fetch_forecast", side_effect=fake_fetch), patch(
+                "weather._OPENER.open"
+            ) as mock_open:
+                # 1. Favorites comparison via deterministic renderer
+                fav_result = compare_golf_weather(["favorites"], "2027-01-02", holes=9)
+                fav_output = format_favorites_comparison(fav_result, catalog=catalog)
+                self.assertEqual(fav_output.count("https://example.invalid/mission-bay"), 1)
+                self.assertEqual(fav_output.count("https://example.invalid/balboa-9"), 1)
+                self.assertNotIn("https://example.invalid/balboa-18", fav_output)
+                self.assertIn(
+                    "- Mission Bay Golf Course: Check tee-time availability — https://example.invalid/mission-bay",
+                    fav_output,
+                )
+                self.assertIn(
+                    "- Balboa Park 9-Hole Course: Check tee-time availability — https://example.invalid/balboa-9",
+                    fav_output,
+                )
+
+                # 2. Named comparison via main(): preserves model output and appends links once
+                def fake_named_agent(_prompt: str) -> str:
+                    compare_golf_weather(
+                        ["mission bay", "balboa park 9"], "2027-01-02", holes=9
+                    )
+                    return "MODEL_NAMED_COMPARISON_OUTPUT"
+
+                named_buf = StringIO()
+                with patch("agent.build_agent", return_value=fake_named_agent), redirect_stdout(named_buf):
+                    rc_named = agent_main(["Compare Mission Bay and Balboa Park 9 on 2027-01-02"])
+                self.assertEqual(rc_named, 0)
+                named_out = named_buf.getvalue()
+                self.assertTrue(named_out.startswith("MODEL_NAMED_COMPARISON_OUTPUT\n\nBooking links:\n"))
+                self.assertEqual(named_out.count("https://example.invalid/mission-bay"), 1)
+                self.assertEqual(named_out.count("https://example.invalid/balboa-9"), 1)
+                self.assertNotIn("https://example.invalid/balboa-18", named_out)
+
+                # 3. Single-course via main(): preserves model output and appends link once
+                def fake_single_agent(_prompt: str) -> str:
+                    get_golf_weather("balboa park 9", "2027-01-02", holes=9)
+                    return "MODEL_SINGLE_OUTPUT"
+
+                single_buf = StringIO()
+                with patch("agent.build_agent", return_value=fake_single_agent), redirect_stdout(single_buf):
+                    rc_single = agent_main(["When should I play Balboa Park 9 on 2027-01-02?"])
+                self.assertEqual(rc_single, 0)
+                single_out = single_buf.getvalue()
+                self.assertTrue(single_out.startswith("MODEL_SINGLE_OUTPUT\n\nBooking links:\n"))
+                self.assertEqual(single_out.count("https://example.invalid/balboa-9"), 1)
+                self.assertNotIn("https://example.invalid/balboa-18", single_out)
+
+            mock_open.assert_not_called()
+
+    def test_missing_or_invalid_booking_urls_do_not_alter_weather_result(self) -> None:
+        invalid_urls: list[object] = [
+            None,
+            123,
+            "",
+            "   ",
+            "http://example.invalid/insecure",
+            "https:///no-host",
+            "https://user:pass@example.invalid/book",
+            "https://user@example.invalid/book",
+            "https://@example.invalid/book",
+            "javascript:alert(1)",
+            " https://example.invalid/padded ",
+            "https://example.invalid/has space",
+        ]
+        for bad in invalid_urls:
+            with self.subTest(bad_url=bad):
+                self.assertIsNone(validate_booking_url(bad))
+
+        self.assertEqual(
+            validate_booking_url("https://example.invalid/tee-times?course=9"),
+            "https://example.invalid/tee-times?course=9",
+        )
+
+        # Missing or malformed catalog entries omit links while leaving weather results identical.
+        valid_catalog = self._sample_catalog()
+        bad_catalog = [dict(c) for c in valid_catalog]
+        del bad_catalog[0]["booking_url"]  # missing
+        bad_catalog[1]["booking_url"] = "https://user:pass@example.invalid/balboa-9"  # credentials
+        bad_catalog[2]["booking_url"] = "http://example.invalid/mission-bay"  # non-https
+        day = self._make_day()
+
+        with patch("agent.fetch_forecast", return_value=day), patch("weather._OPENER.open") as mock_open:
+            with patch("agent.load_courses", return_value=valid_catalog):
+                good_res = compare_golf_weather(
+                    ["balboa park 18", "balboa park 9", "mission bay"], "2027-01-02"
+                )
+            with patch("agent.load_courses", return_value=bad_catalog):
+                bad_res = compare_golf_weather(
+                    ["balboa park 18", "balboa park 9", "mission bay"], "2027-01-02"
+                )
+
+        mock_open.assert_not_called()
+        self.assertEqual(good_res, bad_res)
+        self.assertEqual(format_booking_links(bad_res, catalog=bad_catalog), "")
+
+    def test_unqualified_fallback_stays_unqualified_and_no_window_omits_links(self) -> None:
+        catalog = self._sample_catalog()
+        wet_day = self._make_day(wind=20.0, gust=30.0, cloud=90.0, precip_prob=90.0, precip_in=0.2)
+
+        with patch("agent.load_courses", return_value=catalog), patch(
+            "agent.fetch_forecast", return_value=wet_day
+        ), patch("weather._OPENER.open") as mock_open:
+            fb_single = get_golf_weather("balboa park 9", "2027-01-02", holes=9)
+            fb_comp = compare_golf_weather(
+                ["balboa park 9", "mission bay"], "2027-01-02", holes=9, finish_by="4 p.m."
+            )
+            conflict = get_golf_weather("balboa park 9", "2027-01-02", holes=18, finish_by="10:00")
+
+        mock_open.assert_not_called()
+
+        fb_single_links = format_booking_links(fb_single, catalog=catalog)
+        self.assertIn("Check tee-time availability", fb_single_links)
+        self.assertIn("unqualified fallback", fb_single_links.lower())
+        self.assertIn("not a recommendation to book", fb_single_links.lower())
+        self.assertIn("https://example.invalid/balboa-9", fb_single_links)
+
+        fb_comp_out = format_favorites_comparison(fb_comp, catalog=catalog)
+        self.assertIn("unqualified fallback", fb_comp_out.lower())
+        self.assertEqual(fb_comp_out.count("https://example.invalid/balboa-9"), 1)
+        self.assertEqual(fb_comp_out.count("https://example.invalid/mission-bay"), 1)
+        self.assertIn("Check tee-time availability", fb_comp_out)
+        self.assertIn("not a recommendation to book", fb_comp_out.lower())
+
+        # Schedule conflicts, insufficient data, and forecast failures emit no booking links.
+        self.assertEqual(format_booking_links(conflict, catalog=catalog), "")
+        no_window_comp = {
+            "status": "no_usable_data",
+            "ranked_courses": [],
+            "schedule_conflicts": [
+                {"course": "Balboa Park 9-Hole Course", "course_id": "balboa-park-9-hole-course", "reason": "too tight"}
+            ],
+            "insufficient_data": [
+                {"course": "Mission Bay Golf Course", "course_id": "mission-bay-golf-course", "reason": "missing"}
+            ],
+            "forecast_failures": [
+                {"course": "Balboa Park Golf Course", "error": "offline"}
+            ],
+        }
+        self.assertEqual(format_booking_links(no_window_comp, catalog=catalog), "")
 
 
 if __name__ == "__main__":

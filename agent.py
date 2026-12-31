@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from ranking import DEFAULT_ROUND_PREFERENCES, compare_course_rounds, rank_rounds
-from weather import WeatherError, fetch_forecast, load_courses, resolve_course
+from weather import WeatherError, fetch_forecast, load_courses, resolve_course, validate_booking_url
 
 try:
     from strands import Agent, tool
@@ -85,6 +85,7 @@ SYSTEM_PROMPT = (
 )
 _DEBUG = False
 _LAST_FAVORITES_RESULT: dict[str, Any] | None = None
+_LAST_TOOL_RESULT: dict[str, Any] | None = None
 
 
 def _build_system_prompt(now: datetime | None = None) -> str:
@@ -243,10 +244,12 @@ def get_golf_weather(
     except (KeyError, ValueError) as exc:
         return {"error": str(exc)}
 
+    global _LAST_TOOL_RESULT
     duration_hours = int(round_prefs["round_hours"])
     if schedule_conflict_reason is not None:
-        return {
+        conflict_result: dict[str, Any] = {
             "course": resolved["name"],
+            "course_id": resolved["id"],
             "location": resolved.get("location", ""),
             "date": target_date,
             "holes": holes,
@@ -260,6 +263,8 @@ def get_golf_weather(
                 "explanation": schedule_conflict_reason,
             },
         }
+        _LAST_TOOL_RESULT = conflict_result
+        return conflict_result
 
     try:
         hourly = fetch_forecast(resolved, start_date=target_date, end_date=target_date)
@@ -268,8 +273,9 @@ def get_golf_weather(
 
     day_hours = [hour for hour in hourly if hour["time"].startswith(target_date)]
     if not day_hours:
-        return {
+        empty_result: dict[str, Any] = {
             "course": resolved["name"],
+            "course_id": resolved["id"],
             "date": target_date,
             "holes": holes,
             "estimated_duration_hours": duration_hours,
@@ -277,10 +283,13 @@ def get_golf_weather(
             "windows": [],
             "error": f"No forecast hours available for {target_date}.",
         }
+        _LAST_TOOL_RESULT = empty_result
+        return empty_result
 
     ranked = rank_rounds(day_hours, preferences=round_prefs)
     result = {
         "course": resolved["name"],
+        "course_id": resolved["id"],
         "location": resolved.get("location", ""),
         "date": target_date,
         "holes": holes,
@@ -290,6 +299,7 @@ def get_golf_weather(
         "windows": ranked["windows"][:5],
         "fallback": ranked["fallback"],
     }
+    _LAST_TOOL_RESULT = result
     if _DEBUG:
         print(
             f"[DEBUG tool input] course={course!r} date={date!r} "
@@ -417,7 +427,75 @@ def _format_metrics(metrics: dict[str, Any]) -> str:
     )
 
 
-def format_favorites_comparison(result: dict[str, Any]) -> str:
+def format_booking_links(
+    result: dict[str, Any],
+    catalog: list[dict[str, Any]] | None = None,
+) -> str:
+    """Render verified booking links from courses.json for courses with a weather window.
+
+    Keyed strictly by canonical `course_id` from the structured tool result, never
+    by parsing model text or matching display names. Missing or malformed URLs are
+    omitted without affecting the weather result.
+    """
+    if "error" in result:
+        return ""
+
+    entries: list[tuple[str, str, bool]] = []
+    if "ranked_courses" in result:
+        for entry in result.get("ranked_courses", []):
+            course_id = entry.get("course_id")
+            if not isinstance(course_id, str) or not course_id:
+                continue
+            if not entry.get("best_window"):
+                continue
+            is_fallback = not bool(entry.get("qualified", False))
+            entries.append((str(entry.get("course", course_id)), course_id, is_fallback))
+    else:
+        course_id = result.get("course_id")
+        if isinstance(course_id, str) and course_id:
+            status = result.get("status")
+            if status == "ok" and result.get("windows"):
+                entries.append((str(result.get("course", course_id)), course_id, False))
+            elif status == "fallback" and (result.get("fallback") or {}).get("window"):
+                entries.append((str(result.get("course", course_id)), course_id, True))
+
+    if not entries:
+        return ""
+
+    courses = catalog if catalog is not None else load_courses(DEFAULT_COURSES_PATH)
+    catalog_by_id = {
+        course["id"]: course for course in courses if isinstance(course.get("id"), str)
+    }
+
+    lines: list[str] = []
+    seen_ids: set[str] = set()
+    for course_name, course_id, is_fallback in entries:
+        if course_id in seen_ids:
+            continue
+        course_record = catalog_by_id.get(course_id)
+        if not course_record:
+            continue
+        valid_url = validate_booking_url(course_record.get("booking_url"))
+        if valid_url is None:
+            continue
+        seen_ids.add(course_id)
+        if is_fallback:
+            lines.append(
+                f"- {course_name} (unqualified fallback — check availability only, "
+                f"not a recommendation to book): Check tee-time availability — {valid_url}"
+            )
+        else:
+            lines.append(f"- {course_name}: Check tee-time availability — {valid_url}")
+
+    if not lines:
+        return ""
+    return "\n".join(["Booking links:", *lines])
+
+
+def format_favorites_comparison(
+    result: dict[str, Any],
+    catalog: list[dict[str, Any]] | None = None,
+) -> str:
     """Deterministically render a favorites compare_golf_weather result in Python."""
     if "error" in result:
         return str(result["error"])
@@ -514,6 +592,10 @@ def format_favorites_comparison(result: dict[str, Any]) -> str:
         lines.append(f"Insufficient data — {item['course']}: {item['reason']}")
     for item in result.get("forecast_failures", []):
         lines.append(f"Forecast failure — {item['course']}: {item['error']}")
+    booking_section = format_booking_links(result, catalog=catalog)
+    if booking_section:
+        lines.append("")
+        lines.append(booking_section)
     return "\n".join(lines)
 
 
@@ -572,7 +654,7 @@ def compare_golf_weather(
         holes: Number of holes to plan for: 9 (estimated 2 hours) or 18 (estimated 4 hours; default: 18).
         finish_by: Optional same-day San Diego local finish-by time (e.g. '4 p.m.', '4:30 PM', or '16:00').
     """
-    global _LAST_FAVORITES_RESULT
+    global _LAST_FAVORITES_RESULT, _LAST_TOOL_RESULT
     if not isinstance(courses, list) or not courses:
         return {"error": "Provide a non-empty list of course names or aliases to compare."}
 
@@ -683,6 +765,8 @@ def compare_golf_weather(
         )
         if is_favorites:
             _LAST_FAVORITES_RESULT = comparison
+        else:
+            _LAST_TOOL_RESULT = comparison
         return comparison
 
     course_entries: list[dict[str, Any]] = []
@@ -709,6 +793,7 @@ def compare_golf_weather(
         course_entries.append(
             {
                 "course": resolved["name"],
+                "course_id": resolved["id"],
                 "location": resolved.get("location", ""),
                 "ranked": ranked,
             }
@@ -739,6 +824,8 @@ def compare_golf_weather(
         print(f"[DEBUG tool output] {comparison}", file=sys.stderr)
     if is_favorites:
         _LAST_FAVORITES_RESULT = comparison
+    else:
+        _LAST_TOOL_RESULT = comparison
     return comparison
 
 
@@ -791,9 +878,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--debug", action="store_true", help="Print tool input/output to stderr.")
     args = parser.parse_args(argv)
 
-    global _DEBUG, _LAST_FAVORITES_RESULT
+    global _DEBUG, _LAST_FAVORITES_RESULT, _LAST_TOOL_RESULT
     _DEBUG = bool(args.debug)
     _LAST_FAVORITES_RESULT = None
+    _LAST_TOOL_RESULT = None
 
     prompt = args.prompt or input("Ask about golf weather: ").strip()
     if not prompt:
@@ -806,7 +894,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if _LAST_FAVORITES_RESULT is not None:
             print(format_favorites_comparison(_LAST_FAVORITES_RESULT))
         else:
-            print(response_text)
+            booking_section = (
+                format_booking_links(_LAST_TOOL_RESULT) if _LAST_TOOL_RESULT is not None else ""
+            )
+            if booking_section:
+                print(f"{response_text}\n\n{booking_section}")
+            else:
+                print(response_text)
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
