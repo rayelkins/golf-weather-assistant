@@ -1598,6 +1598,15 @@ def format_save_round_result(result: dict[str, Any]) -> str:
     )
 
 
+def _format_changes_since_saved_line(result: dict[str, Any]) -> str:
+    if result.get("has_baseline") is False:
+        return "Changes since saved: no saved baseline; showing fresh forecast only."
+    changes = result.get("changes") or []
+    if changes:
+        return f"Changes since saved: {'; '.join(changes)}."
+    return "Changes since saved: none at display precision."
+
+
 def format_recheck_result(result: dict[str, Any]) -> str:
     """Format a recheck_saved_round() result deterministically in Python."""
     status = result.get("status")
@@ -1622,6 +1631,7 @@ def format_recheck_result(result: dict[str, Any]) -> str:
             [
                 f"Still qualifies: {header}.",
                 f"Fresh forecast: {_format_metrics(metrics)}.",
+                _format_changes_since_saved_line(result),
             ]
         )
 
@@ -1633,6 +1643,7 @@ def format_recheck_result(result: dict[str, Any]) -> str:
                 f"No longer qualifies: {header}.",
                 f"Fresh forecast: {_format_metrics(metrics)}.",
                 f"Reasons: {reasons}.",
+                _format_changes_since_saved_line(result),
                 "No alternative window was ranked or substituted.",
             ]
         )

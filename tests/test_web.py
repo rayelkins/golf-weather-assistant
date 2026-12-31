@@ -1468,6 +1468,8 @@ class ManageFavoritesTests(unittest.TestCase):
         self.assertIn("Choose 1–3 courses.", js)
         self.assertIn("favoritesEditorOpen", js)
         self.assertIn("favoritesDraftIds", js)
+        self.assertIn("Changes since saved", js)
+        self.assertIn("data-saved-round-changes", js)
 
 
 if __name__ == "__main__":

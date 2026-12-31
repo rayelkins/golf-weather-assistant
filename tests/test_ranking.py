@@ -1907,6 +1907,75 @@ class SavedRoundRecheckTests(unittest.TestCase):
             self.assertEqual(inc["changes"], [])
             self.assertEqual(save_with_baseline.read_bytes(), before_bytes)
 
+    def test_format_recheck_result_renders_changes_baseline_and_omits_incomplete_unavailable(self) -> None:
+        base = {
+            "course": "Torrey Pines South",
+            "date": "2027-01-02",
+            "start_time": "2027-01-02T10:00:00-08:00",
+            "end_time": "2027-01-02T12:00:00-08:00",
+            "holes": 9,
+            "finish_by": None,
+            "metrics": {
+                "max_precip_prob": 40,
+                "total_precip_in": 0.0,
+                "avg_wind_mph": 16.0,
+                "max_gust_mph": 20.0,
+                "avg_cloud_cover_pct": 25.0,
+            },
+            "reasons": ["Avg wind 16.0 mph > 15 mph"],
+        }
+
+        ordered_changes = [
+            "Avg wind: 8.0 mph → 16.0 mph (crossed max 15 mph)",
+            "Rain probability: 0% → 40%",
+        ]
+        changed_text = agent_mod.format_recheck_result(
+            {**base, "status": "no_longer_qualifies", "has_baseline": True, "changes": ordered_changes}
+        )
+        self.assertIn(
+            "Changes since saved: Avg wind: 8.0 mph → 16.0 mph (crossed max 15 mph); Rain probability: 0% → 40%.",
+            changed_text,
+        )
+        self.assertLess(
+            changed_text.index("Avg wind: 8.0 mph"),
+            changed_text.index("Rain probability: 0%"),
+        )
+
+        no_changes_text = agent_mod.format_recheck_result(
+            {**base, "status": "still_qualifies", "has_baseline": True, "changes": []}
+        )
+        self.assertIn("Changes since saved: none at display precision.", no_changes_text)
+
+        legacy_text = agent_mod.format_recheck_result(
+            {**base, "status": "still_qualifies", "has_baseline": False, "changes": []}
+        )
+        self.assertIn(
+            "Changes since saved: no saved baseline; showing fresh forecast only.",
+            legacy_text,
+        )
+
+        incomplete_text = agent_mod.format_recheck_result(
+            {
+                **base,
+                "status": "forecast_incomplete",
+                "has_baseline": True,
+                "changes": ordered_changes,
+                "reasons": ["missing 12:00 hour"],
+            }
+        )
+        self.assertNotIn("Changes since saved:", incomplete_text)
+
+        unavailable_text = agent_mod.format_recheck_result(
+            {
+                **base,
+                "status": "forecast_unavailable",
+                "has_baseline": True,
+                "changes": ordered_changes,
+                "error": "Open-Meteo HTTP 503",
+            }
+        )
+        self.assertNotIn("Changes since saved:", unavailable_text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -492,8 +492,10 @@
     return `${round.course_name} on ${round.date} (${round.holes} holes, ${winRange}${cutoffPart})`;
   }
 
-  function setSavedRoundFeedback(kind, title, details, metrics) {
-    if (!title && (!details || details.length === 0)) {
+  function setSavedRoundFeedback(kind, title, details, metrics, changeLines) {
+    const hasDetails = Array.isArray(details) && details.length > 0;
+    const hasChanges = Array.isArray(changeLines) && changeLines.length > 0;
+    if (!title && !hasDetails && !hasChanges) {
       savedRoundFeedbackEl.hidden = true;
       clearNode(savedRoundFeedbackEl);
       return;
@@ -518,12 +520,24 @@
     if (metrics) {
       savedRoundFeedbackEl.appendChild(buildMetricsGrid(metrics));
     }
-    if (Array.isArray(details) && details.length > 0) {
+    if (hasDetails) {
       const ul = el("ul", "reasons-list");
       for (const line of details) {
         ul.appendChild(el("li", "", line));
       }
       savedRoundFeedbackEl.appendChild(ul);
+    }
+    if (hasChanges) {
+      const changesWrap = el("div", "saved-round-changes");
+      changesWrap.setAttribute("data-saved-round-changes", "");
+      changesWrap.style.marginTop = "0.6rem";
+      changesWrap.appendChild(el("strong", "", "Changes since saved"));
+      const ul = el("ul", "reasons-list");
+      for (const line of changeLines) {
+        ul.appendChild(el("li", "", line));
+      }
+      changesWrap.appendChild(ul);
+      savedRoundFeedbackEl.appendChild(changesWrap);
     }
     savedRoundFeedbackEl.hidden = false;
   }
@@ -688,20 +702,21 @@
         setSavedRoundFeedback(
           "ok",
           `✓ Still qualifies: ${header}.`,
-          [...(data.reasons || []), ...changeDetails],
-          data.metrics || null
+          data.reasons || [],
+          data.metrics || null,
+          changeDetails
         );
       } else if (data.status === "no_longer_qualifies") {
         const details = [
           ...(data.reasons || []),
-          ...changeDetails,
           "No alternative window was ranked or substituted.",
         ];
         setSavedRoundFeedback(
           "fail",
           `⚠ No longer qualifies: ${header}.`,
           details,
-          data.metrics || null
+          data.metrics || null,
+          changeDetails
         );
       } else if (data.status === "forecast_incomplete") {
         const details = [
@@ -712,6 +727,7 @@
           "info",
           `Inconclusive — forecast incomplete: ${header}.`,
           details,
+          null,
           null
         );
       } else {
@@ -719,6 +735,7 @@
           "info",
           data.error || "Inconclusive — could not verify the saved round.",
           [],
+          null,
           null
         );
       }
