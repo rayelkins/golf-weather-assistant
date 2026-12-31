@@ -17,6 +17,7 @@
     savedRound: null,
     savedRoundError: null,
     hasScorecard: false,
+    lastSearchKey: "",
   };
 
   const form = document.getElementById("forecast-form");
@@ -26,6 +27,7 @@
   const askErrorEl = document.getElementById("ask-error");
   const askBtn = document.getElementById("ask-btn");
   const resultsStaleNoteEl = document.getElementById("results-stale-note");
+  const resultsChangedNoteEl = document.getElementById("results-changed-note");
   const courseListEl = document.getElementById("course-list");
   const courseFilterEl = document.getElementById("course-filter");
   const selectionCountEl = document.getElementById("selection-count");
@@ -117,6 +119,31 @@
 
   function setStaleNote(visible) {
     resultsStaleNoteEl.hidden = !(visible && state.hasScorecard);
+  }
+
+  function currentSearchKey() {
+    const mode = getSelectionMode();
+    const courseIds =
+      mode === "favorites"
+        ? (state.favorites.configured && Array.isArray(state.favorites.course_ids)
+            ? state.favorites.course_ids.slice().sort()
+            : [])
+        : Array.from(state.selectedIds).sort();
+    return JSON.stringify({
+      mode,
+      courses: courseIds,
+      date: roundDateEl.value.trim(),
+      holes: getHoles(),
+      finish_by: finishByEl.value.trim(),
+    });
+  }
+
+  function syncSearchChangedNote() {
+    resultsChangedNoteEl.hidden = !(
+      state.hasScorecard &&
+      state.lastSearchKey &&
+      currentSearchKey() !== state.lastSearchKey
+    );
   }
 
   function updateSubmitLabel() {
@@ -279,6 +306,7 @@
       };
       showFormError("");
       closeFavoritesEditor();
+      syncSearchChangedNote();
     } catch {
       showFavoritesEditError(
         "Unable to reach the local server. Your previous favorites were kept."
@@ -366,6 +394,7 @@
         showFormError("");
         updateSelectionCount();
         renderCourseList();
+        syncSearchChangedNote();
       });
 
       const textWrap = el("span");
@@ -905,6 +934,7 @@
 
     state.hasScorecard = true;
     setStaleNote(false);
+    syncSearchChangedNote();
     showAskError("");
     if (!state.askBusy) {
       showAskStatus("", "");
@@ -1207,6 +1237,7 @@
       return;
     }
 
+    const submittedKey = currentSearchKey();
     setLoading(true);
     try {
       const resp = await fetch("/api/forecast", {
@@ -1227,8 +1258,10 @@
         resultsContentEl.appendChild(
           el("p", "muted", "No forecast result was returned. Adjust your request and try again.")
         );
+        syncSearchChangedNote();
         return;
       }
+      state.lastSearchKey = submittedKey;
       renderResults(data);
     } catch {
       showFormError("Unable to reach the local server.");
@@ -1236,6 +1269,7 @@
       resultsContentEl.appendChild(
         el("p", "muted", "Check that the local server is still running and try again.")
       );
+      syncSearchChangedNote();
     } finally {
       setLoading(false);
     }
@@ -1274,6 +1308,7 @@
         return;
       }
       showAskStatus("", "");
+      state.lastSearchKey = "";
       renderResults(data);
     } catch {
       showAskStatus("", "");
@@ -1288,8 +1323,16 @@
     radio.addEventListener("change", () => {
       showFormError("");
       renderFavoritesState();
+      syncSearchChangedNote();
     });
   }
+
+  for (const radio of form.querySelectorAll('input[name="holes"]')) {
+    radio.addEventListener("change", syncSearchChangedNote);
+  }
+  roundDateEl.addEventListener("input", syncSearchChangedNote);
+  roundDateEl.addEventListener("change", syncSearchChangedNote);
+  finishByEl.addEventListener("input", syncSearchChangedNote);
 
   courseFilterEl.addEventListener("input", renderCourseList);
   favoritesFilterEl.addEventListener("input", renderFavoritesCourseList);

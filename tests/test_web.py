@@ -1652,6 +1652,183 @@ console.log(JSON.stringify({{ notes, topRowReason, emptyTopNotes, qualifyingNote
             out["qualifyingNotes"],
         )
 
+    def test_search_changed_notice_tracks_visible_scorecard_settings(self) -> None:
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+
+        repo_root = Path(__file__).resolve().parent.parent
+        html = (repo_root / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="results-changed-note"', html)
+        self.assertIn("Search settings changed. Compare weather to update these results.", html)
+
+        app_js = (repo_root / "static" / "app.js").read_text(encoding="utf-8")
+        fixture_text = (
+            Path(__file__).resolve().parent / "fixtures" / "favorites_comparison_sample.json"
+        ).read_text(encoding="utf-8")
+
+        harness = f"""
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = String(tag).toUpperCase();
+    this.className = "";
+    this.textContent = "";
+    this.children = [];
+    this.attrs = {{}};
+    this.hidden = false;
+    this.disabled = false;
+    this.value = "";
+    this.style = {{}};
+    this.listeners = {{}};
+  }}
+  get firstChild() {{ return this.children[0] || null; }}
+  appendChild(child) {{ this.children.push(child); return child; }}
+  removeChild(child) {{
+    const i = this.children.indexOf(child);
+    if (i >= 0) this.children.splice(i, 1);
+    return child;
+  }}
+  setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  addEventListener(type, fn) {{
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(fn);
+  }}
+  emit(type) {{
+    for (const fn of this.listeners[type] || []) fn({{ preventDefault() {{}} }});
+  }}
+  querySelector() {{ return null; }}
+  querySelectorAll() {{ return []; }}
+}}
+
+const byId = new Map();
+const getEl = (id) => {{
+  if (!byId.has(id)) byId.set(id, new FakeNode("div"));
+  return byId.get(id);
+}};
+
+let currentMode = "favorites";
+let currentHoles = 18;
+const holes18 = new FakeNode("input");
+const holes9 = new FakeNode("input");
+const form = getEl("forecast-form");
+form.querySelector = (sel) => {{
+  if (sel === 'input[name="selection_mode"]:checked') return {{ value: currentMode }};
+  if (sel === 'input[name="holes"]:checked') return {{ value: String(currentHoles) }};
+  return null;
+}};
+form.querySelectorAll = (sel) => {{
+  if (sel === 'input[name="holes"]') return [holes18, holes9];
+  return [];
+}};
+
+global.document = {{
+  createElement: (tag) => new FakeNode(tag),
+  getElementById: getEl,
+  querySelectorAll: () => [],
+}};
+global.window = {{ confirm: () => false }};
+
+const fixture = {fixture_text};
+let fetchCount = 0;
+let nextHandler = async () => ({{ ok: true, json: async () => ({{ ...fixture, holes: currentHoles }}) }});
+global.fetch = async (url, opts) => {{
+  if (url === "/api/forecast") {{
+    fetchCount += 1;
+    return nextHandler(url, opts);
+  }}
+  return {{ ok: false, json: async () => ({{}}) }};
+}};
+
+const src = {json.dumps(app_js)}.replace(
+  "  setDefaultDate();",
+  "  global.__app = {{ state, onSubmit, syncSearchChangedNote }};\\n  setDefaultDate();"
+);
+eval(src);
+
+(async () => {{
+  const note = getEl("results-changed-note");
+  getEl("round-date").value = "2027-01-02";
+  global.__app.state.favorites = {{ configured: true, course_ids: ["mission-bay-golf-course"], error: null }};
+
+  // 1. Submit 18-hole forecast
+  await global.__app.onSubmit({{ preventDefault() {{}} }});
+  const after18Hidden = note.hidden;
+  const fetchesAfter18 = fetchCount;
+
+  // 2. Switch to 9 holes (no fetch)
+  currentHoles = 9;
+  holes9.emit("change");
+  const afterSwitch9Hidden = note.hidden;
+  const fetchesAfterSwitch9 = fetchCount;
+
+  // 3. Switch back to 18 holes -> clears
+  currentHoles = 18;
+  holes18.emit("change");
+  const afterRevert18Hidden = note.hidden;
+
+  // 4. Switch to 9 and simulate failed comparison
+  currentHoles = 9;
+  holes9.emit("change");
+  const keyBeforeFail = global.__app.state.lastSearchKey;
+  nextHandler = async () => ({{ ok: false, json: async () => ({{ error: "boom" }}) }});
+  await global.__app.onSubmit({{ preventDefault() {{}} }});
+  const keyAfterFail = global.__app.state.lastSearchKey;
+  const hasScorecardAfterFail = global.__app.state.hasScorecard;
+  const noteHiddenAfterFail = note.hidden;
+
+  // Simulate old scorecard still visible with preserved key -> notice stays visible
+  global.__app.state.hasScorecard = true;
+  global.__app.syncSearchChangedNote();
+  const noteHiddenIfScorecardRemains = note.hidden;
+
+  // 5. Retry 9-hole forecast successfully -> clears
+  nextHandler = async () => ({{ ok: true, json: async () => ({{ ...fixture, holes: 9 }}) }});
+  await global.__app.onSubmit({{ preventDefault() {{}} }});
+  const afterRetry9Hidden = note.hidden;
+
+  // 6. Edit form while request is pending -> new scorecard marked stale immediately
+  let resolvePending;
+  nextHandler = () => new Promise((resolve) => {{ resolvePending = resolve; }});
+  const pending = global.__app.onSubmit({{ preventDefault() {{}} }});
+  currentHoles = 18;
+  holes18.emit("change");
+  resolvePending({{ ok: true, json: async () => ({{ ...fixture, holes: 9 }}) }});
+  await pending;
+  const afterPendingEditHidden = note.hidden;
+
+  console.log(JSON.stringify({{
+    after18Hidden,
+    fetchesAfter18,
+    afterSwitch9Hidden,
+    fetchesAfterSwitch9,
+    afterRevert18Hidden,
+    keyPreservedOnFail: keyBeforeFail === keyAfterFail && keyAfterFail.length > 0,
+    hasScorecardAfterFail,
+    noteHiddenAfterFail,
+    noteHiddenIfScorecardRemains,
+    afterRetry9Hidden,
+    afterPendingEditHidden,
+  }}));
+}})();
+"""
+        proc = subprocess.run([node, "-e", harness], capture_output=True, text=True, check=True)
+        out = json.loads(proc.stdout)
+
+        self.assertTrue(out["after18Hidden"])
+        self.assertEqual(out["fetchesAfter18"], 1)
+        self.assertFalse(out["afterSwitch9Hidden"])
+        self.assertEqual(out["fetchesAfterSwitch9"], 1)
+        self.assertTrue(out["afterRevert18Hidden"])
+        self.assertTrue(out["keyPreservedOnFail"])
+        self.assertFalse(out["hasScorecardAfterFail"])
+        self.assertTrue(out["noteHiddenAfterFail"])
+        self.assertFalse(out["noteHiddenIfScorecardRemains"])
+        self.assertTrue(out["afterRetry9Hidden"])
+        self.assertFalse(out["afterPendingEditHidden"])
+
 
 if __name__ == "__main__":
     unittest.main()
