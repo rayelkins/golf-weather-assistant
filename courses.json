@@ -1,0 +1,918 @@
+[
+  {
+    "id": "pebble-beach",
+    "name": "Pebble Beach Golf Links",
+    "aliases": [
+      "pebble",
+      "pebble beach",
+      "pbgl",
+      "pebble beach links"
+    ],
+    "location": "Pebble Beach, CA",
+    "latitude": 36.5686,
+    "longitude": -121.9506,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "tpc-scottsdale",
+    "name": "TPC Scottsdale (Stadium)",
+    "aliases": [
+      "tpc",
+      "scottsdale",
+      "tpc scottsdale stadium",
+      "stadium course"
+    ],
+    "location": "Scottsdale, AZ",
+    "latitude": 33.6402,
+    "longitude": -111.9079,
+    "timezone": "America/Phoenix",
+    "verified": true
+  },
+  {
+    "id": "bandon-dunes",
+    "name": "Bandon Dunes",
+    "aliases": [
+      "bandon",
+      "bandon dunes golf resort",
+      "bandon resort"
+    ],
+    "location": "Bandon, OR",
+    "latitude": 43.1882,
+    "longitude": -124.3905,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "balboa-park-golf-course",
+    "name": "Balboa Park Golf Course",
+    "aliases": [
+      "balboa park",
+      "balboa park 18"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.7257622,
+    "longitude": -117.137457,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "balboa-park-9-hole-course",
+    "name": "Balboa Park 9-Hole Course",
+    "aliases": [
+      "balboa park 9",
+      "balboa park executive"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.7257622,
+    "longitude": -117.137457,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "colina-park-golf-course",
+    "name": "Colina Park Golf Course",
+    "aliases": [
+      "colina park"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.7511787,
+    "longitude": -117.0833521,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "mission-bay-golf-course",
+    "name": "Mission Bay Golf Course",
+    "aliases": [
+      "mission bay"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.7988753,
+    "longitude": -117.2171495,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "mission-trails-golf-course",
+    "name": "Mission Trails Golf Course",
+    "aliases": [
+      "mission trails"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.8013932,
+    "longitude": -117.0370968,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "oaks-north-golf-course",
+    "name": "Oaks North Golf Course",
+    "aliases": [
+      "oaks north"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 33.033798,
+    "longitude": -117.056621,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "rancho-bernardo-inn-golf-course",
+    "name": "Rancho Bernardo Inn Golf Course",
+    "aliases": [
+      "rancho bernardo inn",
+      "rbi golf"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 33.0314554,
+    "longitude": -117.0669235,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "riverwalk-golf-club",
+    "name": "Riverwalk Golf Club",
+    "aliases": [
+      "riverwalk"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.7647675,
+    "longitude": -117.1748871,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "tecolote-canyon-golf-course",
+    "name": "Tecolote Canyon Golf Course",
+    "aliases": [
+      "tecolote canyon"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.7940508,
+    "longitude": -117.1873404,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "the-loma-club",
+    "name": "The Loma Club",
+    "aliases": [
+      "loma club",
+      "sail ho golf club"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.7421098,
+    "longitude": -117.2106044,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "torrey-pines-north",
+    "name": "Torrey Pines North Course",
+    "aliases": [
+      "torrey pines north",
+      "torrey north",
+      "tp north",
+      "tpn"
+    ],
+    "location": "La Jolla, CA",
+    "latitude": 32.9046735,
+    "longitude": -117.2446167,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "torrey-pines-south",
+    "name": "Torrey Pines South Course",
+    "aliases": [
+      "torrey",
+      "torrey pines",
+      "torrey pines south",
+      "torrey south",
+      "tp south",
+      "tps"
+    ],
+    "location": "La Jolla, CA",
+    "latitude": 32.9036,
+    "longitude": -117.245,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "arrowood-golf-course",
+    "name": "Arrowood Golf Course",
+    "aliases": [
+      "arrowood"
+    ],
+    "location": "Oceanside, CA",
+    "latitude": 33.2731854,
+    "longitude": -117.2875979,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "aviara-golf-club",
+    "name": "Aviara Golf Club",
+    "aliases": [
+      "aviara"
+    ],
+    "location": "Carlsbad, CA",
+    "latitude": 33.0931035,
+    "longitude": -117.2852893,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "emerald-isle-golf-course",
+    "name": "Emerald Isle Golf Course",
+    "aliases": [
+      "emerald isle"
+    ],
+    "location": "Oceanside, CA",
+    "latitude": 33.2151069,
+    "longitude": -117.3315353,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "encinitas-ranch-golf-course",
+    "name": "Encinitas Ranch Golf Course",
+    "aliases": [
+      "encinitas ranch"
+    ],
+    "location": "Encinitas, CA",
+    "latitude": 33.068519,
+    "longitude": -117.276725,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "goat-hill-park",
+    "name": "Goat Hill Park",
+    "aliases": [
+      "goat hill"
+    ],
+    "location": "Oceanside, CA",
+    "latitude": 33.197464,
+    "longitude": -117.3594167,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "lomas-santa-fe-executive-golf-course",
+    "name": "Lomas Santa Fe Executive Golf Course",
+    "aliases": [
+      "lomas santa fe executive"
+    ],
+    "location": "Solana Beach, CA",
+    "latitude": 32.999745,
+    "longitude": -117.239398,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "oceanside-golf-course",
+    "name": "Oceanside Golf Course",
+    "aliases": [
+      "oceanside muni"
+    ],
+    "location": "Oceanside, CA",
+    "latitude": 33.2531378,
+    "longitude": -117.3211917,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "rancho-carlsbad-golf-course",
+    "name": "Rancho Carlsbad Golf Course",
+    "aliases": [
+      "rancho carlsbad"
+    ],
+    "location": "Carlsbad, CA",
+    "latitude": 33.1480415,
+    "longitude": -117.2868231,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "the-crossings-at-carlsbad",
+    "name": "The Crossings at Carlsbad",
+    "aliases": [
+      "the crossings"
+    ],
+    "location": "Carlsbad, CA",
+    "latitude": 33.128682,
+    "longitude": -117.305711,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "boulder-oaks-golf-club",
+    "name": "Boulder Oaks Golf Club",
+    "aliases": [
+      "boulder oaks"
+    ],
+    "location": "Escondido, CA",
+    "latitude": 33.2135895,
+    "longitude": -117.1082549,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "dos-osos-golf-club",
+    "name": "Dos Osos Golf Club",
+    "aliases": [
+      "dos osos",
+      "eagle crest",
+      "eagle crest golf course"
+    ],
+    "location": "Escondido, CA",
+    "latitude": 33.1161684,
+    "longitude": -117.0081963,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "the-executive-at-lakehouse",
+    "name": "The Executive at Lakehouse",
+    "aliases": [
+      "lakehouse executive",
+      "st. mark executive",
+      "st. mark executive golf course"
+    ],
+    "location": "Lake San Marcos, CA",
+    "latitude": 33.1210525,
+    "longitude": -117.2161468,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "the-golf-club-of-california",
+    "name": "The Golf Club of California",
+    "aliases": [
+      "golf club of california"
+    ],
+    "location": "Fallbrook, CA",
+    "latitude": 33.3200807,
+    "longitude": -117.1998387,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "the-links-at-lakehouse",
+    "name": "The Links at Lakehouse",
+    "aliases": [
+      "lakehouse links",
+      "st. mark golf club"
+    ],
+    "location": "Lake San Marcos, CA",
+    "latitude": 33.1243287,
+    "longitude": -117.2032521,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "maderas-golf-club",
+    "name": "Maderas Golf Club",
+    "aliases": [
+      "maderas"
+    ],
+    "location": "Poway, CA",
+    "latitude": 33.0356661,
+    "longitude": -117.024131,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "mt-woodson-golf-club",
+    "name": "Mt. Woodson Golf Club",
+    "aliases": [
+      "mt woodson",
+      "mount woodson"
+    ],
+    "location": "Ramona, CA",
+    "latitude": 33.0143403,
+    "longitude": -116.9559864,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "native-oaks-golf-club",
+    "name": "Native Oaks Golf Club",
+    "aliases": [
+      "native oaks",
+      "woods valley golf club"
+    ],
+    "location": "Valley Center, CA",
+    "latitude": 33.2080876,
+    "longitude": -117.0267581,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "pala-mesa-resort-golf-course",
+    "name": "Pala Mesa Resort Golf Course",
+    "aliases": [
+      "pala mesa"
+    ],
+    "location": "Fallbrook, CA",
+    "latitude": 33.3561936,
+    "longitude": -117.1603734,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "reidy-creek-golf-course",
+    "name": "Reidy Creek Golf Course",
+    "aliases": [
+      "reidy creek"
+    ],
+    "location": "Escondido, CA",
+    "latitude": 33.166049,
+    "longitude": -117.090604,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "san-vicente-golf-resort",
+    "name": "San Vicente Golf Resort",
+    "aliases": [
+      "san vicente"
+    ],
+    "location": "Ramona, CA",
+    "latitude": 33.0022215,
+    "longitude": -116.8058419,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "the-vineyard-at-escondido",
+    "name": "The Vineyard at Escondido",
+    "aliases": [
+      "the vineyard",
+      "vineyard golf course"
+    ],
+    "location": "Escondido, CA",
+    "latitude": 33.0722212,
+    "longitude": -117.0535862,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "the-welk-fountains-course",
+    "name": "The Welk Fountains Course",
+    "aliases": [
+      "welk fountains",
+      "fountains course"
+    ],
+    "location": "Escondido, CA",
+    "latitude": 33.2312436,
+    "longitude": -117.1416723,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "the-welk-oaks-course",
+    "name": "The Welk Oaks Course",
+    "aliases": [
+      "welk oaks"
+    ],
+    "location": "Escondido, CA",
+    "latitude": 33.2306579,
+    "longitude": -117.1419644,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "twin-oaks-golf-course",
+    "name": "Twin Oaks Golf Course",
+    "aliases": [
+      "twin oaks"
+    ],
+    "location": "San Marcos, CA",
+    "latitude": 33.1648383,
+    "longitude": -117.1588671,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "carlton-oaks-golf-club",
+    "name": "Carlton Oaks Golf Club",
+    "aliases": [
+      "carlton oaks"
+    ],
+    "location": "Santee, CA",
+    "latitude": 32.840144,
+    "longitude": -117.011073,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "cottonwood-golf-club-ivanhoe-course",
+    "name": "Cottonwood Golf Club Ivanhoe Course",
+    "aliases": [
+      "cottonwood golf club",
+      "cottonwood ivanhoe",
+      "ivanhoe course"
+    ],
+    "location": "El Cajon, CA",
+    "latitude": 32.7482842,
+    "longitude": -116.9103003,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "rams-hill-golf-club",
+    "name": "Rams Hill Golf Club",
+    "aliases": [
+      "rams hill"
+    ],
+    "location": "Borrego Springs, CA",
+    "latitude": 33.1938442381,
+    "longitude": -116.3241648674,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "singing-hills-golf-club-oak-glen",
+    "name": "Singing Hills Golf Club Oak Glen",
+    "aliases": [
+      "oak glen",
+      "sycuan oak glen"
+    ],
+    "location": "El Cajon, CA",
+    "latitude": 32.784501,
+    "longitude": -116.883605,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "singing-hills-golf-club-willow-glen",
+    "name": "Singing Hills Golf Club Willow Glen",
+    "aliases": [
+      "willow glen",
+      "sycuan willow glen"
+    ],
+    "location": "El Cajon, CA",
+    "latitude": 32.784501,
+    "longitude": -116.883605,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "singing-hills-golf-club-pine-glen",
+    "name": "Singing Hills Golf Club Pine Glen",
+    "aliases": [
+      "pine glen",
+      "sycuan pine glen"
+    ],
+    "location": "El Cajon, CA",
+    "latitude": 32.784501,
+    "longitude": -116.883605,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "steele-canyon-golf-club",
+    "name": "Steele Canyon Golf Club",
+    "aliases": [
+      "steele canyon"
+    ],
+    "location": "Jamul, CA",
+    "latitude": 32.743633,
+    "longitude": -116.8943469,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "the-springs-at-borrego-golf-course",
+    "name": "The Springs at Borrego Golf Course",
+    "aliases": [
+      "the springs at borrego"
+    ],
+    "location": "Borrego Springs, CA",
+    "latitude": 33.266217,
+    "longitude": -116.3655645,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "willowbrook-golf-course",
+    "name": "Willowbrook Golf Course",
+    "aliases": [
+      "willowbrook"
+    ],
+    "location": "Lakeside, CA",
+    "latitude": 32.8647424,
+    "longitude": -116.936443,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "bonita-golf-course",
+    "name": "Bonita Golf Course",
+    "aliases": [
+      "bonita golf club"
+    ],
+    "location": "Bonita, CA",
+    "latitude": 32.679997,
+    "longitude": -117.014849,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "chula-vista-golf-course",
+    "name": "Chula Vista Golf Course",
+    "aliases": [
+      "chula vista municipal"
+    ],
+    "location": "Bonita, CA",
+    "latitude": 32.6624868,
+    "longitude": -117.0326988,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "coronado-golf-course",
+    "name": "Coronado Golf Course",
+    "aliases": [
+      "coronado municipal",
+      "coronado muni"
+    ],
+    "location": "Coronado, CA",
+    "latitude": 32.6847548,
+    "longitude": -117.1660105,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "enagic-golf-club-at-eastlake",
+    "name": "Enagic Golf Club at Eastlake",
+    "aliases": [
+      "enagic eastlake",
+      "the golf club at eastlake",
+      "eastlake golf club"
+    ],
+    "location": "Chula Vista, CA",
+    "latitude": 32.6400337,
+    "longitude": -116.9581069,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "national-city-golf-course",
+    "name": "National City Golf Course",
+    "aliases": [
+      "national city"
+    ],
+    "location": "National City, CA",
+    "latitude": 32.6615877,
+    "longitude": -117.0839586,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "the-grand-golf-club-at-fairmont-grand-del-mar",
+    "name": "The Grand Golf Club at Fairmont Grand Del Mar",
+    "aliases": [
+      "the grand golf club",
+      "fairmont grand del mar golf"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.9413326,
+    "longitude": -117.1991231,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "omni-la-costa-north-course",
+    "name": "Omni La Costa North Course",
+    "aliases": [
+      "la costa north"
+    ],
+    "location": "Carlsbad, CA",
+    "latitude": 33.0921088,
+    "longitude": -117.2647212,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "omni-la-costa-south-course",
+    "name": "Omni La Costa South Course",
+    "aliases": [
+      "la costa south"
+    ],
+    "location": "Carlsbad, CA",
+    "latitude": 33.0921088,
+    "longitude": -117.2647212,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "admiral-baker-north-course",
+    "name": "Admiral Baker North Course",
+    "aliases": [
+      "admiral baker north"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.8018653,
+    "longitude": -117.0975138,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "admiral-baker-south-course",
+    "name": "Admiral Baker South Course",
+    "aliases": [
+      "admiral baker south"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.8018653,
+    "longitude": -117.0975138,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "miramar-memorial-golf-course",
+    "name": "Miramar Memorial Golf Course",
+    "aliases": [
+      "miramar golf",
+      "mcas miramar golf"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.8836212,
+    "longitude": -117.146721,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "marine-memorial-golf-course",
+    "name": "Marine Memorial Golf Course",
+    "aliases": [
+      "camp pendleton golf"
+    ],
+    "location": "Camp Pendleton, CA",
+    "latitude": 33.2678797,
+    "longitude": -117.3288745,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "barona-creek-golf-club",
+    "name": "Barona Creek Golf Club",
+    "aliases": [
+      "barona creek"
+    ],
+    "location": "Lakeside, CA",
+    "latitude": 32.9406296,
+    "longitude": -116.8711543,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "borrego-springs-resort-golf-course",
+    "name": "Borrego Springs Resort Golf Course",
+    "aliases": [
+      "borrego springs resort golf"
+    ],
+    "location": "Borrego Springs, CA",
+    "latitude": 33.23745,
+    "longitude": -116.355362,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "carmel-mountain-ranch-country-club",
+    "name": "Carmel Mountain Ranch Country Club",
+    "aliases": [
+      "carmel mountain ranch golf"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.9758642,
+    "longitude": -117.0758162,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "castle-creek-country-club",
+    "name": "Castle Creek Country Club",
+    "aliases": [
+      "castle creek"
+    ],
+    "location": "Escondido, CA",
+    "latitude": 33.2547908,
+    "longitude": -117.1452812,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "3-par-at-four-points",
+    "name": "3 Par at Four Points",
+    "aliases": [
+      "four points golf"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.8108328,
+    "longitude": -117.1486343,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "presidio-hills-golf-course",
+    "name": "Presidio Hills Golf Course",
+    "aliases": [
+      "presidio hills"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.7560195,
+    "longitude": -117.1964416,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "salt-creek-golf-club",
+    "name": "Salt Creek Golf Club",
+    "aliases": [
+      "salt creek"
+    ],
+    "location": "Chula Vista, CA",
+    "latitude": 32.68094,
+    "longitude": -116.95557,
+    "timezone": "America/Los_Angeles",
+    "verified": false
+  },
+  {
+    "id": "skyline-ranch-country-club",
+    "name": "Skyline Ranch Country Club",
+    "aliases": [
+      "skyline ranch"
+    ],
+    "location": "Valley Center, CA",
+    "latitude": 33.2072668,
+    "longitude": -116.9493053,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "sun-valley-golf-course",
+    "name": "Sun Valley Golf Course",
+    "aliases": [
+      "sun valley"
+    ],
+    "location": "La Mesa, CA",
+    "latitude": 32.7683459,
+    "longitude": -117.015445,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "town-park-villas-golf-course",
+    "name": "Town Park Villas Golf Course",
+    "aliases": [
+      "town park villas"
+    ],
+    "location": "San Diego, CA",
+    "latitude": 32.851731,
+    "longitude": -117.190349,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "warner-springs-ranch-golf-course",
+    "name": "Warner Springs Ranch Golf Course",
+    "aliases": [
+      "warner springs ranch"
+    ],
+    "location": "Warner Springs, CA",
+    "latitude": 33.2832189,
+    "longitude": -116.634583,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "sea-n-air-golf-course",
+    "name": "Sea \u2019N Air Golf Course",
+    "aliases": [
+      "sea n air",
+      "sea and air golf course"
+    ],
+    "location": "Coronado, CA",
+    "latitude": 32.6914486,
+    "longitude": -117.1944776,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  },
+  {
+    "id": "de-anza-desert-club",
+    "name": "de Anza Desert Club",
+    "aliases": [
+      "de anza country club"
+    ],
+    "location": "Borrego Springs, CA",
+    "latitude": 33.2892433,
+    "longitude": -116.386333,
+    "timezone": "America/Los_Angeles",
+    "verified": true
+  }
+]
