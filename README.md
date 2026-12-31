@@ -1,9 +1,16 @@
 # Golf Weather Assistant
 
-![A golf-ball caddie holding a forecast card points toward a putting green.](./docs/images/golf-weather-banner.png)
+Find weather-friendly playing windows for 9 or 18 holes, compare your favorite courses, and recheck a saved round before you head out.
 
-Find a golf window that fits your schedule and weather preferences.
-Compare courses, plan a 9- or 18-hole round, and see when you can finish.
+Web app demo (~2 minutes)
+
+Watch the app find a playing window, save and recheck it, edit favorites, and compare favorites with both qualifying and fallback results.
+
+
+
+https://github.com/user-attachments/assets/577b5e79-80f9-450a-a11d-11d044b00105
+
+Recorded locally with sample forecasts. The demo does not show live tee-time availability.#
 
 **When’s the best time to play, and which course has the better weather?**
 
