@@ -148,11 +148,7 @@
 
   function updateSubmitLabel() {
     if (state.busy) return;
-    if (getSelectionMode() === "favorites") {
-      submitBtn.textContent = "Compare weather";
-      return;
-    }
-    submitBtn.textContent = state.selectedIds.size > 1 ? "Compare weather" : "Check weather";
+    submitBtn.textContent = "Find playing windows";
   }
 
   function syncSubmitButtonState() {
@@ -491,6 +487,47 @@
     return link;
   }
 
+  function buildWeatherSummary(metrics) {
+    const wrap = el("div", "weather-summary");
+    const groups = [
+      {
+        title: "Rain",
+        rows: [
+          ["Peak rain chance", metrics ? `${formatNumber(metrics.max_precip_prob, 0)}%` : "n/a"],
+          ["Total rainfall", metrics ? formatPrecip(metrics.total_precip_in) : "n/a"],
+        ],
+      },
+      {
+        title: "Wind",
+        rows: [
+          ["Avg wind", metrics ? `${formatNumber(metrics.avg_wind_mph, 1)} mph` : "n/a"],
+          ["Peak gusts", metrics ? `${formatNumber(metrics.max_gust_mph, 1)} mph` : "n/a"],
+        ],
+      },
+      {
+        title: "Cloud cover",
+        rows: [
+          ["Avg cloud cover", metrics ? `${formatNumber(metrics.avg_cloud_cover_pct, 1)}%` : "n/a"],
+        ],
+      },
+    ];
+    for (const group of groups) {
+      const section = el("section", "summary-group");
+      section.appendChild(el("h4", "summary-title", group.title));
+      const dl = el("dl", "summary-list");
+      dl.style.margin = "0";
+      for (const [label, value] of group.rows) {
+        const line = el("div", "summary-line");
+        line.appendChild(el("dt", "", label));
+        line.appendChild(el("dd", "", value));
+        dl.appendChild(line);
+      }
+      section.appendChild(dl);
+      wrap.appendChild(section);
+    }
+    return wrap;
+  }
+
   function buildMetricsGrid(metrics) {
     const dl = el("dl", "metrics-grid");
     const items = [
@@ -780,37 +817,63 @@
     }
   }
 
-  function buildWindowCard(courseName, windowData, qualified, reasons, saveContext) {
-    const card = el("article", `scorecard-row ${qualified ? "qualifying-row" : "fallback-row"}`);
+  function buildWindowCard(courseName, windowData, qualified, reasons, saveContext, options) {
+    const isCompact = Boolean(options && options.compact);
+    const cardClasses = [
+      "scorecard-row",
+      qualified ? "qualifying-row" : "fallback-row",
+      isCompact ? "compact-row" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const card = el("article", cardClasses);
     const head = el("div", "row-head");
 
-    const titleWrap = el("div");
+    const titleWrap = el("div", "row-title-wrap");
     titleWrap.appendChild(el("h3", "course-title", courseName));
     const badge = el(
       "span",
       `row-label ${qualified ? "" : "fallback-label"}`,
-      qualified ? "✓ Qualifying window" : "⚠ Unqualified fallback"
+      qualified ? "✓ Meets preferences" : "⚠ Unqualified fallback — does not meet preferences"
     );
     titleWrap.appendChild(badge);
 
-    const timeRange = el(
-      "div",
-      "window-time",
-      formatWindowRange(windowData.start_time, windowData.end_time)
+    const windowBlock = el("div", "window-block");
+    windowBlock.appendChild(el("span", "window-label", "Playing window"));
+    windowBlock.appendChild(
+      el("div", "window-time", formatWindowRange(windowData.start_time, windowData.end_time))
     );
     head.appendChild(titleWrap);
-    head.appendChild(timeRange);
+    head.appendChild(windowBlock);
     card.appendChild(head);
 
-    card.appendChild(buildMetricsGrid(windowData.metrics));
+    card.appendChild(buildWeatherSummary(windowData.metrics));
 
     const reasonList = Array.isArray(reasons) && reasons.length > 0 ? reasons : windowData.reasons || [];
     if (reasonList.length > 0) {
-      const ul = el("ul", "reasons-list");
-      for (const reason of reasonList) {
-        ul.appendChild(el("li", "", reason));
+      if (isCompact && reasonList.length > 1) {
+        const ul = el("ul", "reasons-list");
+        ul.appendChild(el("li", "", reasonList[0]));
+        card.appendChild(ul);
+
+        const details = el("details", "more-reasons");
+        const extraCount = reasonList.length - 1;
+        details.appendChild(
+          el("summary", "", `More reasons (${extraCount})`)
+        );
+        const extraUl = el("ul", "reasons-list more-reasons-list");
+        for (const reason of reasonList.slice(1)) {
+          extraUl.appendChild(el("li", "", reason));
+        }
+        details.appendChild(extraUl);
+        card.appendChild(details);
+      } else {
+        const ul = el("ul", "reasons-list");
+        for (const reason of reasonList) {
+          ul.appendChild(el("li", "", reason));
+        }
+        card.appendChild(ul);
       }
-      card.appendChild(ul);
     }
 
     if (qualified && saveContext && saveContext.course_id && windowData.start_time) {
@@ -978,11 +1041,12 @@
 
         if (data.windows.length > 1) {
           const alt = el("section", "alt-windows");
-          alt.appendChild(el("h3", "", "Other qualifying windows"));
+          alt.appendChild(el("h3", "", "Other qualifying playing windows"));
+          const tableWrap = el("div", "alt-table-wrap");
           const table = el("table", "alt-table");
           const thead = el("thead");
           const hrow = el("tr");
-          for (const col of ["Window", "Rain prob", "Total rain", "Avg wind", "Gusts", "Cloud"]) {
+          for (const col of ["Playing window", "Rain prob", "Total rain", "Avg wind", "Gusts", "Cloud"]) {
             hrow.appendChild(el("th", "", col));
           }
           thead.appendChild(hrow);
@@ -999,7 +1063,8 @@
             tbody.appendChild(tr);
           }
           table.appendChild(tbody);
-          alt.appendChild(table);
+          tableWrap.appendChild(table);
+          alt.appendChild(tableWrap);
           resultsContentEl.appendChild(alt);
         }
       } else if (status === "fallback" && data.fallback && data.fallback.window) {
@@ -1135,7 +1200,8 @@
                   holes: data.holes,
                   finish_by: data.finish_by,
                 }
-              : null
+              : null,
+            { compact: true }
           )
         );
       }
@@ -1263,6 +1329,21 @@
       }
       state.lastSearchKey = submittedKey;
       renderResults(data);
+      const isMobile =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(max-width: 780px)").matches;
+      if (isMobile) {
+        const resultsPanel = document.getElementById("results-panel");
+        const resultsHeading = document.getElementById("results-heading");
+        const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (resultsPanel && typeof resultsPanel.scrollIntoView === "function") {
+          resultsPanel.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+        }
+        if (resultsHeading && typeof resultsHeading.focus === "function") {
+          resultsHeading.focus({ preventScroll: true });
+        }
+      }
     } catch {
       showFormError("Unable to reach the local server.");
       clearNode(resultsContentEl);

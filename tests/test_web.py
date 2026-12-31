@@ -1663,7 +1663,7 @@ console.log(JSON.stringify({{ notes, topRowReason, emptyTopNotes, qualifyingNote
         repo_root = Path(__file__).resolve().parent.parent
         html = (repo_root / "static" / "index.html").read_text(encoding="utf-8")
         self.assertIn('id="results-changed-note"', html)
-        self.assertIn("Search settings changed. Compare weather to update these results.", html)
+        self.assertIn("Search settings changed. Find playing windows to update these results.", html)
 
         app_js = (repo_root / "static" / "app.js").read_text(encoding="utf-8")
         fixture_text = (
@@ -1828,6 +1828,134 @@ eval(src);
         self.assertFalse(out["noteHiddenIfScorecardRemains"])
         self.assertTrue(out["afterRetry9Hidden"])
         self.assertFalse(out["afterPendingEditHidden"])
+
+    def test_scorecard_refresh_labels_summary_and_expandable_fallback_reasons(self) -> None:
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+
+        repo_root = Path(__file__).resolve().parent.parent
+        html = (repo_root / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="submit-btn"', html)
+        self.assertIn("Find playing windows", html)
+        self.assertIn("heading-mark", html)
+        self.assertIn('tabindex="-1"', html)
+
+        app_js = (repo_root / "static" / "app.js").read_text(encoding="utf-8")
+        fixture_text = (
+            Path(__file__).resolve().parent / "fixtures" / "favorites_comparison_sample.json"
+        ).read_text(encoding="utf-8")
+
+        harness = f"""
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = String(tag).toUpperCase();
+    this.className = "";
+    this.textContent = "";
+    this.children = [];
+    this.attrs = {{}};
+    this.hidden = false;
+    this.disabled = false;
+    this.value = "";
+    this.style = {{}};
+  }}
+  get firstChild() {{ return this.children[0] || null; }}
+  appendChild(child) {{ this.children.push(child); return child; }}
+  removeChild(child) {{
+    const i = this.children.indexOf(child);
+    if (i >= 0) this.children.splice(i, 1);
+    return child;
+  }}
+  setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  addEventListener() {{}}
+  querySelector() {{ return null; }}
+  querySelectorAll() {{ return []; }}
+}}
+const elements = new Map();
+function getEl(id) {{
+  if (!elements.has(id)) elements.set(id, new FakeNode("div"));
+  return elements.get(id);
+}}
+global.document = {{
+  getElementById: getEl,
+  createElement: (tag) => new FakeNode(tag),
+  querySelectorAll: () => [],
+}};
+global.window = {{}};
+global.fetch = async () => ({{ ok: true, json: async () => ({{}}) }});
+const src = {json.dumps(app_js)}.replace(
+  "setDefaultDate();",
+  "global.__renderResults = renderResults; return;"
+);
+eval(src);
+
+function allText(node) {{
+  const out = [];
+  if (node.textContent) out.push(node.textContent);
+  for (const child of node.children || []) out.push(...allText(child));
+  return out;
+}}
+function findByClass(node, cls) {{
+  const out = [];
+  if ((node.className || "").split(/\\s+/).includes(cls)) out.push(node);
+  for (const child of node.children || []) out.push(...findByClass(child, cls));
+  return out;
+}}
+function findByTag(node, tag) {{
+  const out = [];
+  if (node.tagName === tag.toUpperCase()) out.push(node);
+  for (const child of node.children || []) out.push(...findByTag(child, tag));
+  return out;
+}}
+
+const fixture = {fixture_text};
+global.__renderResults({{ mode: "comparison", is_favorites: true, ...fixture, booking_links: [] }});
+const results = getEl("results-content");
+const texts = allText(results);
+const rows = findByClass(results, "scorecard-row");
+const firstRow = rows[0];
+const details = findByTag(firstRow, "details");
+const summaryText = details.length ? findByTag(details[0], "summary")[0].textContent : "";
+const extraItems = details.length ? findByTag(details[0], "li").map((n) => n.textContent) : [];
+const topReason = findByClass(firstRow, "reasons-list")[0].children[0].textContent;
+const windowLabels = findByClass(firstRow, "window-label").map((n) => n.textContent);
+const summaryTitles = findByClass(firstRow, "summary-title").map((n) => n.textContent);
+
+console.log(JSON.stringify({{
+  hasCompactClass: firstRow.className.includes("compact-row"),
+  windowLabels,
+  summaryTitles,
+  hasPeakChance: texts.includes("Peak rain chance"),
+  hasTotalRain: texts.includes("Total rainfall"),
+  hasAvgWind: texts.includes("Avg wind"),
+  hasPeakGusts: texts.includes("Peak gusts"),
+  topReason,
+  summaryText,
+  extraItems,
+}}));
+"""
+        proc = subprocess.run([node, "-e", harness], capture_output=True, text=True, check=True)
+        out = json.loads(proc.stdout)
+
+        self.assertTrue(out["hasCompactClass"])
+        self.assertEqual(out["windowLabels"], ["Playing window"])
+        self.assertEqual(out["summaryTitles"], ["Rain", "Wind", "Cloud cover"])
+        self.assertTrue(out["hasPeakChance"])
+        self.assertTrue(out["hasTotalRain"])
+        self.assertTrue(out["hasAvgWind"])
+        self.assertTrue(out["hasPeakGusts"])
+        self.assertEqual(out["topReason"], "rain probability exceeds max (94% > 20%)")
+        self.assertEqual(out["summaryText"], "More reasons (2)")
+        self.assertEqual(
+            out["extraItems"],
+            [
+                "wind exceeds max (22.4 mph > 15.0 mph)",
+                "gusts exceed max (27 mph > 22 mph)",
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -66,12 +66,23 @@ body {
 
 .panel h2 {
   margin: 0 0 0.85rem;
-  font-size: 1.1rem;
+  font-size: 1.05rem;
   color: var(--pine);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   border-bottom: 1px solid var(--rule);
   padding-bottom: 0.45rem;
+}
+
+.form-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.heading-mark {
+  flex-shrink: 0;
+  display: block;
 }
 
 .field-group {
@@ -136,7 +147,9 @@ input[type="date"] {
 
 input:focus-visible,
 button:focus-visible,
-a:focus-visible {
+a:focus-visible,
+summary:focus-visible,
+h2:focus-visible {
   outline: 2px solid var(--coral);
   outline-offset: 2px;
 }
@@ -444,12 +457,20 @@ textarea:focus-visible {
 .scorecard-row {
   border: 1px solid var(--rule);
   background: #fffdf7;
-  padding: 0.75rem 0.85rem;
-  margin-bottom: 0.75rem;
+  padding: 0.7rem 0.85rem;
+  margin-bottom: 0.65rem;
+  min-width: 0;
+}
+
+.scorecard-row.compact-row {
+  padding: 0.6rem 0.75rem;
+  margin-bottom: 0.55rem;
 }
 
 .scorecard-row.fallback-row {
-  border-left: 4px solid var(--coral);
+  border-left: 4px dashed var(--coral);
+  background: #fdf5f2;
+  border-color: var(--coral-border);
 }
 
 .scorecard-row.qualifying-row {
@@ -460,34 +481,107 @@ textarea:focus-visible {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  align-items: baseline;
-  gap: 0.35rem 0.75rem;
-  border-bottom: 1px solid #ede6d2;
+  align-items: flex-start;
+  gap: 0.35rem 0.85rem;
+  border-bottom: 1px solid #e6dec9;
   padding-bottom: 0.45rem;
-  margin-bottom: 0.55rem;
+  margin-bottom: 0.5rem;
+}
+
+.row-title-wrap {
+  min-width: 0;
+  flex: 1 1 180px;
 }
 
 .course-title {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: 1.04rem;
+  line-height: 1.25;
   color: var(--pine-dark);
+  overflow-wrap: anywhere;
+}
+
+.window-block {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.window-label {
+  display: block;
+  font-size: 0.69rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
 }
 
 .window-time {
-  font-weight: 600;
-  font-size: 0.95rem;
+  font-weight: 700;
+  font-size: 1.08rem;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
-  color: var(--pine);
+  color: var(--pine-dark);
 }
 
 .row-label {
+  display: inline-block;
+  margin-top: 0.15rem;
   font-size: 0.8rem;
   font-weight: 600;
   color: var(--pine);
 }
 
 .row-label.fallback-label {
-  color: #8f2f21;
+  color: #7d2518;
+}
+
+.weather-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem 0.7rem;
+  margin: 0 0 0.5rem;
+  padding: 0;
+}
+
+.summary-group {
+  border-right: 1px solid #e6dec9;
+  padding-right: 0.6rem;
+  min-width: 0;
+}
+
+.summary-group:last-child {
+  border-right: 0;
+  padding-right: 0;
+}
+
+.summary-title {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pine);
+  margin: 0 0 0.2rem;
+}
+
+.summary-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-size: 0.84rem;
+  line-height: 1.35;
+}
+
+.summary-line dt {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.summary-line dd {
+  margin: 0;
+  font-weight: 600;
+  color: var(--pine-dark);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .metrics-grid {
@@ -525,14 +619,38 @@ textarea:focus-visible {
 .reasons-list {
   margin: 0;
   padding-left: 1.15rem;
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.more-reasons {
+  margin-top: 0.3rem;
+  font-size: 0.83rem;
+}
+
+.more-reasons summary {
+  cursor: pointer;
+  color: var(--pine);
+  font-weight: 600;
+  display: inline-block;
+  padding: 0.1rem 0;
+}
+
+.more-reasons-list {
+  margin-top: 0.2rem;
 }
 
 .alt-windows {
   margin-top: 0.85rem;
   border-top: 1px solid var(--rule);
   padding-top: 0.65rem;
+}
+
+.alt-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .alt-windows h3,
@@ -599,6 +717,8 @@ textarea:focus-visible {
   padding: 0.4rem 0;
   border-bottom: 1px solid #ede6d2;
   font-size: 0.9rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .booking-item:last-child {
@@ -610,6 +730,7 @@ textarea:focus-visible {
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 2px;
+  overflow-wrap: anywhere;
 }
 
 .booking-note {
@@ -637,6 +758,31 @@ textarea:focus-visible {
 
   .form-row {
     grid-template-columns: 1fr;
+  }
+
+  .window-block {
+    text-align: left;
+    flex-basis: 100%;
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+  }
+
+  .weather-summary {
+    grid-template-columns: 1fr;
+    gap: 0.4rem;
+  }
+
+  .summary-group {
+    border-right: 0;
+    border-bottom: 1px solid #ede6d2;
+    padding-right: 0;
+    padding-bottom: 0.35rem;
+  }
+
+  .summary-group:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
   }
 
   .metrics-grid {

@@ -17,7 +17,15 @@
 
     <main class="layout">
       <section class="panel form-panel" aria-labelledby="form-heading">
-        <h2 id="form-heading">Plan your round</h2>
+        <h2 id="form-heading" class="form-heading">
+          <svg class="heading-mark" width="28" height="24" viewBox="0 0 28 24" aria-hidden="true" focusable="false">
+            <ellipse cx="14" cy="19.5" rx="11" ry="3.5" fill="#d9e7df" stroke="#1f4d3d" stroke-width="1.25"/>
+            <line x1="14" y1="19" x2="14" y2="3" stroke="#163329" stroke-width="1.6" stroke-linecap="round"/>
+            <path d="M14.5 3.5L23.5 7.2L14.5 10.8Z" fill="#d45d4a" stroke="#163329" stroke-width="1" stroke-linejoin="round"/>
+            <circle cx="14" cy="19" r="1.4" fill="#163329"/>
+          </svg>
+          <span>Plan your round</span>
+        </h2>
         <form id="forecast-form" novalidate>
           <fieldset class="field-group">
             <legend>Course selection</legend>
@@ -113,7 +121,7 @@
 
           <div id="form-error" class="inline-error" role="alert" hidden></div>
 
-          <button id="submit-btn" type="submit" class="primary-btn">Check weather</button>
+          <button id="submit-btn" type="submit" class="primary-btn">Find playing windows</button>
         </form>
 
         <section class="ask-panel" aria-labelledby="ask-heading">
@@ -147,12 +155,12 @@
         </section>
 
         <section id="results-panel" class="panel results-panel" aria-labelledby="results-heading" aria-live="polite">
-          <h2 id="results-heading">Scorecard forecast</h2>
+          <h2 id="results-heading" tabindex="-1">Scorecard forecast</h2>
           <p id="results-stale-note" class="stale-note" hidden>
             Showing the last successful forecast check (not an answer to your latest question).
           </p>
           <p id="results-changed-note" class="stale-note" hidden>
-            Search settings changed. Compare weather to update these results.
+            Search settings changed. Find playing windows to update these results.
           </p>
           <div id="results-content" class="results-content">
             <p class="muted">
