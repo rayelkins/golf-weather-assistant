@@ -492,6 +492,54 @@ def format_booking_links(
     return "\n".join(["Booking links:", *lines])
 
 
+def format_single_course_fallback(
+    result: dict[str, Any],
+    catalog: list[dict[str, Any]] | None = None,
+) -> str:
+    """Deterministically render a single-course unqualified fallback result in Python."""
+    course = result.get("course", "")
+    target_date = result.get("date", "")
+    holes = result.get("holes", 18)
+    duration_hours = result.get("estimated_duration_hours", 4)
+    finish_by = result.get("finish_by")
+    cutoff_label = _format_cutoff_time(finish_by) if isinstance(finish_by, str) and ":" in finish_by else finish_by
+    fb = result.get("fallback") or {}
+    bw = fb.get("window") or {}
+    metrics = bw.get("metrics") or {}
+
+    lines: list[str] = [
+        f"No {holes}-hole (estimated {duration_hours}-hour) window qualified on {target_date} for {course}."
+    ]
+    if bw.get("start_time") and bw.get("end_time"):
+        win_range = _format_window_time_range(bw["start_time"], bw["end_time"])
+        lines.append(
+            f"- {course} (unqualified fallback {win_range}): {_format_metrics(metrics)}."
+        )
+    else:
+        lines.append(f"- {course}: {_format_metrics(metrics)}.")
+
+    if cutoff_label:
+        cutoff_relation = "fits"
+        if bw.get("end_time") and isinstance(finish_by, str) and ":" in finish_by:
+            end_dt = datetime.fromisoformat(bw["end_time"])
+            end_minutes = end_dt.hour * 60 + end_dt.minute
+            cutoff_h, cutoff_m = (int(part) for part in finish_by.split(":", 1))
+            if end_minutes < cutoff_h * 60 + cutoff_m:
+                cutoff_relation = "finishes before"
+        lines.append(
+            f"The fallback {cutoff_relation} your {cutoff_label} cutoff, "
+            "but it does not meet your weather preferences."
+        )
+    else:
+        lines.append("This is an unqualified fallback window that does not meet your weather preferences.")
+
+    booking_section = format_booking_links(result, catalog=catalog)
+    if booking_section:
+        lines.append("")
+        lines.append(booking_section)
+    return "\n".join(lines)
+
+
 def format_favorites_comparison(
     result: dict[str, Any],
     catalog: list[dict[str, Any]] | None = None,
@@ -893,6 +941,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         response_text = _strip_thinking(str(agent(prompt)))
         if _LAST_FAVORITES_RESULT is not None:
             print(format_favorites_comparison(_LAST_FAVORITES_RESULT))
+        elif (
+            _LAST_TOOL_RESULT is not None
+            and _LAST_TOOL_RESULT.get("status") == "fallback"
+            and "windows" in _LAST_TOOL_RESULT
+        ):
+            print(format_single_course_fallback(_LAST_TOOL_RESULT))
         else:
             booking_section = (
                 format_booking_links(_LAST_TOOL_RESULT) if _LAST_TOOL_RESULT is not None else ""

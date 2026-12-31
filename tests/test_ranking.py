@@ -22,6 +22,7 @@ from agent import (
     compare_golf_weather,
     format_booking_links,
     format_favorites_comparison,
+    format_single_course_fallback,
     get_golf_weather,
     main as agent_main,
     parse_finish_by,
@@ -1283,6 +1284,92 @@ class BookingLinkTests(unittest.TestCase):
             ],
         }
         self.assertEqual(format_booking_links(no_window_comp, catalog=catalog), "")
+
+    def test_single_course_fallback_main_renders_deterministic_cutoff_distinction(self) -> None:
+        catalog = self._sample_catalog()
+        # Fallback window 07:00-11:00 (18 holes) ends well before the 4 p.m. cutoff,
+        # but fails configured rain/gust weather preferences.
+        wet_day = self._make_day(wind=20.0, gust=30.0, cloud=90.0, precip_prob=90.0, precip_in=0.2)
+
+        def fake_agent(_prompt: str) -> str:
+            get_golf_weather("balboa park 9", "2027-01-02", holes=18, finish_by="4 p.m.")
+            return (
+                "Weather conditions prevent safe play. "
+                "No window meets your finish-by cutoff or weather preferences."
+            )
+
+        buf = StringIO()
+        with patch("agent.load_courses", return_value=catalog), patch(
+            "agent.fetch_forecast", return_value=wet_day
+        ), patch("agent.build_agent", return_value=fake_agent), patch(
+            "weather._OPENER.open"
+        ) as mock_open, redirect_stdout(buf):
+            rc = agent_main(["When should I play Balboa Park 9 on 2027-01-02 finishing by 4 p.m.?"])
+
+        mock_open.assert_not_called()
+        self.assertEqual(rc, 0)
+        output = buf.getvalue()
+        self.assertNotIn("safe play", output.lower())
+        self.assertNotIn("cutoff or weather preferences", output.lower())
+        self.assertIn("unqualified fallback 7:00–11:00 a.m.", output)
+        self.assertIn(
+            "The fallback finishes before your 4 p.m. cutoff, but it does not meet your weather preferences.",
+            output,
+        )
+        self.assertIn("Check tee-time availability — https://example.invalid/balboa-9", output)
+        self.assertEqual(output.count("https://example.invalid/balboa-9"), 1)
+
+    def test_single_course_fallback_exact_cutoff_and_no_cutoff_wording(self) -> None:
+        catalog = self._sample_catalog()
+        base_result = {
+            "course": "Balboa Park 9-Hole Course",
+            "course_id": "balboa-park-9-hole-course",
+            "date": "2027-01-02",
+            "holes": 9,
+            "estimated_duration_hours": 2,
+            "status": "fallback",
+            "windows": [],
+            "fallback": {
+                "label": "no_qualifying_window",
+                "window": {
+                    "start_time": "2027-01-02T14:00:00-08:00",
+                    "end_time": "2027-01-02T16:00:00-08:00",
+                    "qualified": False,
+                    "complete": True,
+                    "metrics": {
+                        "total_precip_in": 0.2,
+                        "max_precip_in_per_hour": 0.1,
+                        "max_precip_prob": 90.0,
+                        "avg_wind_mph": 20.0,
+                        "max_gust_mph": 30.0,
+                        "avg_cloud_cover_pct": 90.0,
+                    },
+                    "reasons": ["gusts exceed max (30 mph > 22 mph)"],
+                },
+                "explanation": "No 2-hour window qualified.",
+            },
+        }
+
+        exact_cutoff = format_single_course_fallback(
+            {**base_result, "finish_by": "16:00"}, catalog=catalog
+        )
+        self.assertIn(
+            "The fallback fits your 4 p.m. cutoff, but it does not meet your weather preferences.",
+            exact_cutoff,
+        )
+        self.assertNotIn("finishes before", exact_cutoff)
+        self.assertIn("unqualified fallback 2:00–4:00 p.m.", exact_cutoff)
+        self.assertIn("Check tee-time availability — https://example.invalid/balboa-9", exact_cutoff)
+
+        no_cutoff = format_single_course_fallback(
+            {**base_result, "finish_by": None}, catalog=catalog
+        )
+        self.assertIn(
+            "This is an unqualified fallback window that does not meet your weather preferences.",
+            no_cutoff,
+        )
+        self.assertNotIn("cutoff", no_cutoff.lower())
+        self.assertIn("Check tee-time availability — https://example.invalid/balboa-9", no_cutoff)
 
 
 if __name__ == "__main__":
