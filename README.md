@@ -1,5 +1,10 @@
 # Golf Weather Assistant
 
+![A golf-ball caddie holding a forecast card points toward a putting green.](./docs/images/golf-weather-banner.png)
+
+Find a golf window that fits your schedule and weather preferences.
+Compare courses, plan a 9- or 18-hole round, and see when you can finish.
+
 **When’s the best time to play, and which course has the better weather?**
 
 Ask Golf Weather Assistant about one course or compare up to three. It checks the forecast for your entire 9- or 18-hole round, looking for less rain, calmer winds, and clearer skies. Tell it when you need to finish, and it’ll only show windows that fit. If none meet your weather preferences, it explains why instead of calling a bad window a good one.
