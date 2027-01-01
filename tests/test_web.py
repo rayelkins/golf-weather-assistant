@@ -1217,7 +1217,8 @@ class SavedRoundEndpointTests(unittest.TestCase):
         self.assertIn('fetch("/api/saved-round", { method: "DELETE" })', js)
         self.assertIn("Clear your saved round?", js)
         self.assertIn("canClearSavedRoundFile", js)
-        self.assertIn("Clear the unreadable saved_round.json file?", js)
+        self.assertIn("Clear your unreadable saved round?", js)
+        self.assertNotIn("window.confirm", js)
 
     def _write_fixed_catalog(self) -> Path:
         catalog_path = self.tmp_path / "courses.json"
@@ -1632,6 +1633,8 @@ const getEl = (id) => {{
 }};
 global.document = {{
   createElement: (tag) => new FakeNode(tag),
+  createTextNode: (text) => ({{ textContent: String(text), children: [] }}),
+  createDocumentFragment: () => ({{ children: [], appendChild(c) {{ this.children.push(c); return c; }} }}),
   getElementById: getEl,
   querySelectorAll: () => [],
 }};
@@ -1798,6 +1801,8 @@ form.querySelectorAll = (sel) => {{
 
 global.document = {{
   createElement: (tag) => new FakeNode(tag),
+  createTextNode: (text) => ({{ textContent: String(text), children: [] }}),
+  createDocumentFragment: () => ({{ children: [], appendChild(c) {{ this.children.push(c); return c; }} }}),
   getElementById: getEl,
   querySelectorAll: () => [],
 }};
@@ -1955,6 +1960,8 @@ function getEl(id) {{
 global.document = {{
   getElementById: getEl,
   createElement: (tag) => new FakeNode(tag),
+  createTextNode: (text) => ({{ textContent: String(text), children: [] }}),
+  createDocumentFragment: () => ({{ children: [], appendChild(c) {{ this.children.push(c); return c; }} }}),
   querySelectorAll: () => [],
 }};
 global.window = {{}};
@@ -2015,7 +2022,7 @@ console.log(JSON.stringify({{
 
         self.assertTrue(out["hasCompactClass"])
         self.assertEqual(out["windowLabels"], ["Playing window"])
-        self.assertEqual(out["summaryTitles"], ["Rain", "Wind", "Cloud cover"])
+        self.assertEqual(out["summaryTitles"], ["Temp", "Rain", "Wind", "Cloud cover"])
         self.assertTrue(out["hasPeakChance"])
         self.assertTrue(out["hasTotalRain"])
         self.assertTrue(out["hasAvgWind"])
@@ -2108,6 +2115,8 @@ function getEl(id) {{
 global.document = {{
   getElementById: getEl,
   createElement: (tag) => new FakeNode(tag),
+  createTextNode: (text) => ({{ textContent: String(text), children: [] }}),
+  createDocumentFragment: () => ({{ children: [], appendChild(c) {{ this.children.push(c); return c; }} }}),
   querySelectorAll: () => [],
 }};
 global.window = {{}};
@@ -2142,7 +2151,7 @@ const summaryAvgWind = avgWindSummaryLine ? avgWindSummaryLine.children[1].textC
 const reasonTexts = findByClass(results, "reasons-list")[0].children.map((n) => n.textContent);
 const altTable = findByClass(results, "alt-table")[0];
 const altFirstRow = findByTag(findByTag(altTable, "tbody")[0], "tr")[0];
-const altAvgWind = altFirstRow.children[3].textContent;
+const altAvgWind = altFirstRow.children[4].textContent;
 
 const savedGrid = global.__buildMetricsGrid(payload.windows[0].metrics);
 const savedAvgWindLine = findByClass(savedGrid, "metric").find((n) => n.children[0].textContent === "Avg wind");

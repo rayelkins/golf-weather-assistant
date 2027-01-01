@@ -426,6 +426,7 @@ def _evaluate_indexed_window(
     precip_dts = [start_dt + timedelta(hours=offset) for offset in range(1, round_hours + 1)]
 
     missing_reasons: list[str] = []
+    temps: list[float] = []
     winds: list[float] = []
     gusts: list[float] = []
     clouds: list[float] = []
@@ -438,6 +439,9 @@ def _evaluate_indexed_window(
         if entry is None:
             missing_reasons.append(f"missing forecast hour {label}")
             continue
+        temp_val = _read_number(entry, "temperature_f")
+        if temp_val is not None:
+            temps.append(temp_val)
         for field in _REQUIRED_PLAY_FIELDS:
             val = _read_number(entry, field)
             if val is None:
@@ -491,6 +495,10 @@ def _evaluate_indexed_window(
         "max_gust_mph": peak_gust,
         "avg_cloud_cover_pct": avg_cloud,
     }
+    if len(temps) == round_hours:
+        metrics["avg_temp_f"] = round(sum(temps) / len(temps), 1)
+        metrics["min_temp_f"] = round(min(temps), 1)
+        metrics["max_temp_f"] = round(max(temps), 1)
 
     disq_reasons: list[str] = []
     for dt, amount in zip(precip_dts, precips):

@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Find weather-friendly 9- and 18-hole tee-time windows, compare up to three golf courses, and recheck saved rounds.">
+  <meta name="theme-color" content="#1f4d3d">
   <title>Golf Weather Assistant</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 24'%3E%3Cellipse cx='14' cy='19.5' rx='11' ry='3.5' fill='%23d9e7df' stroke='%231f4d3d' stroke-width='1.5'/%3E%3Cline x1='14' y1='19' x2='14' y2='3' stroke='%23163329' stroke-width='2' stroke-linecap='round'/%3E%3Cpath d='M14.5 3.5L23.5 7.2L14.5 10.8Z' fill='%23d45d4a' stroke='%23163329' stroke-width='1' stroke-linejoin='round'/%3E%3Ccircle cx='14' cy='19' r='1.5' fill='%23163329'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/styles.css">
@@ -12,7 +14,7 @@
     <header class="site-header">
       <div class="brand">
         <h1>Golf Weather Assistant</h1>
-        <p class="subtitle">Check weather windows for 9 or 18 holes. The forecast form works without Ollama; Ask the assistant uses local Ollama.</p>
+        <p class="subtitle">Find dry, calm playing windows for 9 or 18 holes, compare up to three courses, and recheck a saved round before you tee off.</p>
       </div>
     </header>
 
@@ -54,6 +56,7 @@
                 >
                 <span id="selection-count" class="selection-count" aria-live="polite">0 / 3 selected</span>
               </div>
+              <p id="selection-limit-hint" class="limit-hint" role="status" hidden>Limit of 3 reached. Uncheck a course to pick another.</p>
               <div id="course-list" class="course-list" role="group" aria-label="Available golf courses">
                 <p class="muted">Loading course catalog...</p>
               </div>
@@ -76,6 +79,7 @@
                   >
                   <span id="favorites-draft-count" class="selection-count" aria-live="polite">0 / 3 selected</span>
                 </div>
+                <p id="favorites-limit-hint" class="limit-hint" role="status" hidden>Limit of 3 reached. Uncheck a course to pick another.</p>
                 <div id="favorites-course-list" class="course-list" role="group" aria-label="Favorite golf courses"></div>
                 <div id="favorites-edit-error" class="inline-error favorites-edit-error" role="alert" hidden></div>
                 <div class="favorites-editor-actions">
@@ -108,7 +112,7 @@
           </div>
 
           <div class="field-group">
-            <label for="finish-by">Finish by <span class="optional">(optional, Pacific time)</span></label>
+            <label for="finish-by">Finish by <span class="optional">(optional, Pacific Time)</span></label>
             <input
               id="finish-by"
               name="finish_by"
@@ -117,7 +121,7 @@
               aria-describedby="finish-by-help"
               autocomplete="off"
             >
-            <small id="finish-by-help" class="field-help">Applies to all courses in America/Los_Angeles (Pacific time), including Scottsdale.</small>
+            <small id="finish-by-help" class="field-help">Applies to all courses in Pacific Time, including Scottsdale.</small>
           </div>
 
           <div id="form-error" class="inline-error" role="alert" hidden></div>
@@ -130,33 +134,39 @@
           <p class="ask-note">Requires local Ollama, can be slow, and can time out. Does not change the form above.</p>
           <form id="ask-form" novalidate>
             <div class="field-group">
-              <label for="ask-prompt">Question</label>
+              <div class="field-label-row">
+                <label for="ask-prompt">Question</label>
+                <span id="ask-char-count" class="char-count" aria-live="off">0 / 500</span>
+              </div>
               <textarea
                 id="ask-prompt"
                 name="prompt"
                 rows="3"
                 maxlength="500"
+                aria-describedby="ask-char-count"
                 placeholder="Compare my favorites tomorrow for 9 holes, finishing by 4 p.m."
               ></textarea>
             </div>
-            <div id="ask-status" class="ask-status" aria-live="polite" hidden></div>
+            <div id="ask-status" class="ask-status" role="status" hidden></div>
             <div id="ask-error" class="inline-error" role="alert" hidden></div>
             <button id="ask-btn" type="submit" class="secondary-btn">Ask the assistant</button>
           </form>
         </section>
       </section>
 
-      <div style="min-width: 0;">
-        <section id="saved-round-panel" class="panel" aria-labelledby="saved-round-heading" aria-live="polite" style="margin-bottom: 1.25rem;">
+      <div class="results-column">
+        <section id="saved-round-panel" class="panel saved-round-panel" aria-labelledby="saved-round-heading">
           <h2 id="saved-round-heading">Saved round</h2>
           <div id="saved-round-content">
             <p class="muted">Checking saved round...</p>
           </div>
+          <div id="saved-round-confirm" class="inline-confirm" role="region" aria-label="Confirm saved round change" hidden></div>
           <div id="saved-round-feedback" hidden></div>
         </section>
 
-        <section id="results-panel" class="panel results-panel" aria-labelledby="results-heading" aria-live="polite">
+        <section id="results-panel" class="panel results-panel" aria-labelledby="results-heading">
           <h2 id="results-heading" tabindex="-1">Scorecard forecast</h2>
+          <p id="results-loading" class="loading-note" role="status" hidden>Checking forecast…</p>
           <p id="results-stale-note" class="stale-note" hidden>
             Showing the last successful forecast check (not an answer to your latest question).
           </p>
@@ -168,7 +178,7 @@
               Select 1 to 3 courses (or your saved favorites), pick a date, and check the best weather window.
             </p>
             <p class="defaults-note" id="defaults-note">
-              Default thresholds: 0.00 in rain, ≤20% rain probability, ≤15 mph average wind, ≤22 mph peak gusts (07:00–18:00 America/Los_Angeles).
+              Default thresholds: 0.00 in rain, ≤20% rain probability, ≤15 mph average wind, ≤22 mph peak gusts (07:00–18:00 Pacific Time).
             </p>
           </div>
         </section>

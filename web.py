@@ -273,20 +273,20 @@ def _public_saved_round(
 def _sanitize_saved_round_error(message: str) -> str:
     """Return a user-safe saved-round error without exposing local filesystem paths."""
     if "Invalid JSON" in message:
-        return "saved_round.json could not be parsed as valid JSON. Fix or remove it, or save a qualifying round."
+        return "Your saved round could not be read. Clear it or save a new qualifying round."
     if "Could not read saved round" in message:
-        return "saved_round.json could not be read. Check file permissions or remove it."
+        return "Your saved round could not be read. Check file permissions or clear it."
     if "Could not write saved round" in message:
-        return "saved_round.json could not be written. Check directory permissions and try again."
+        return "Your saved round could not be saved. Check permissions and try again."
     if "Unknown course_id" in message:
-        return "saved_round.json references an unknown course ID."
+        return "Your saved round references an unknown course."
     if "missing required field" in message or "must be a JSON object" in message:
-        return "saved_round.json is missing required fields or has an invalid format."
+        return "Your saved round is missing required details or has an invalid format."
     if "inconsistent" in message or "does not match" in message or "exceeds the saved cutoff" in message:
-        return "saved_round.json has inconsistent saved fields and could not be validated."
+        return "Your saved round has inconsistent details and could not be validated."
     if "No saved round found" in message:
         return "No saved round found yet."
-    return "saved_round.json could not be validated."
+    return "Your saved round could not be validated."
 
 
 def _get_saved_round_status(
@@ -600,7 +600,7 @@ def create_app(
                 return JSONResponse(
                     status_code=500,
                     content={
-                        "error": "saved_round.json could not be removed. Check file or directory permissions and try again."
+                        "error": "Your saved round could not be cleared. Check permissions and try again."
                     },
                 )
             return JSONResponse(
