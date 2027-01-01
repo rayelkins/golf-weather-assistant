@@ -10,7 +10,11 @@ Example prompt (CLI or experimental web Ask box):
 
 ## Recorded Demo (~2 minutes)
 
-https://github.com/user-attachments/assets/577b5e79-80f9-450a-a11d-11d044b00105
+
+
+https://github.com/user-attachments/assets/10fdd962-101a-4b9c-9123-8f65c29f3ff0
+
+
 
 *Recorded locally with sample forecasts. The demo does not show live tee-time availability.*
 
