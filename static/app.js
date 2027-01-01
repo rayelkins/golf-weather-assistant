@@ -9,6 +9,7 @@
     favorites: { configured: false, course_ids: [], error: null },
     favoritesEditorOpen: false,
     favoritesDraftIds: new Set(),
+    favoritesOpenIds: new Set(),
     favoritesBusy: false,
     favoritesEditError: "",
     busy: false,
@@ -117,8 +118,42 @@
     askStatusEl.hidden = false;
   }
 
-  function setStaleNote(visible) {
+  function setStaleNote(visible, message) {
+    if (message) {
+      resultsStaleNoteEl.textContent = message;
+    } else if (visible) {
+      resultsStaleNoteEl.textContent =
+        "Showing the last successful forecast check (not an answer to your latest question).";
+    }
     resultsStaleNoteEl.hidden = !(visible && state.hasScorecard);
+  }
+
+  function clearInvalidFields() {
+    roundDateEl.removeAttribute("aria-invalid");
+    finishByEl.removeAttribute("aria-invalid");
+    courseFilterEl.removeAttribute("aria-invalid");
+  }
+
+  function markFieldInvalid(inputEl) {
+    if (!inputEl) return;
+    inputEl.setAttribute("aria-invalid", "true");
+    if (typeof inputEl.focus === "function") {
+      inputEl.focus();
+    }
+  }
+
+  function detectInvalidFieldFromError(errorMsg) {
+    const msg = String(errorMsg || "").toLowerCase();
+    if (msg.includes("finish_by") || msg.includes("finish-by") || msg.includes("finish by") || msg.includes("cutoff")) {
+      return finishByEl;
+    }
+    if (msg.includes("date")) {
+      return roundDateEl;
+    }
+    if (msg.includes("select 1 to 3 courses") || msg.includes("course")) {
+      return courseFilterEl;
+    }
+    return null;
   }
 
   function currentSearchKey() {
@@ -198,14 +233,20 @@
     const query = favoritesFilterEl.value.trim().toLowerCase();
     clearNode(favoritesCourseListEl);
 
-    const filtered = state.courses.filter((course) => {
-      if (!query) return true;
-      return (
-        course.name.toLowerCase().includes(query) ||
-        course.location.toLowerCase().includes(query) ||
-        course.id.toLowerCase().includes(query)
-      );
-    });
+    const filtered = state.courses
+      .filter((course) => {
+        if (!query) return true;
+        return (
+          course.name.toLowerCase().includes(query) ||
+          course.location.toLowerCase().includes(query) ||
+          course.id.toLowerCase().includes(query)
+        );
+      })
+      .sort((a, b) => {
+        const aSelected = state.favoritesOpenIds.has(a.id) ? 0 : 1;
+        const bSelected = state.favoritesOpenIds.has(b.id) ? 0 : 1;
+        return aSelected - bSelected;
+      });
 
     if (filtered.length === 0) {
       favoritesCourseListEl.appendChild(el("p", "muted", "No courses match that filter."));
@@ -254,6 +295,7 @@
         ? state.favorites.course_ids.filter((id) => state.coursesById.has(id))
         : []
     );
+    state.favoritesOpenIds = new Set(state.favoritesDraftIds);
     state.favoritesEditorOpen = true;
     favoritesFilterEl.value = "";
     showFavoritesEditError("");
@@ -355,14 +397,20 @@
     const query = courseFilterEl.value.trim().toLowerCase();
     clearNode(courseListEl);
 
-    const filtered = state.courses.filter((course) => {
-      if (!query) return true;
-      return (
-        course.name.toLowerCase().includes(query) ||
-        course.location.toLowerCase().includes(query) ||
-        course.id.toLowerCase().includes(query)
-      );
-    });
+    const filtered = state.courses
+      .filter((course) => {
+        if (!query) return true;
+        return (
+          course.name.toLowerCase().includes(query) ||
+          course.location.toLowerCase().includes(query) ||
+          course.id.toLowerCase().includes(query)
+        );
+      })
+      .sort((a, b) => {
+        const aSelected = state.favoritesOpenIds.has(a.id) ? 0 : 1;
+        const bSelected = state.favoritesOpenIds.has(b.id) ? 0 : 1;
+        return aSelected - bSelected;
+      });
 
     if (filtered.length === 0) {
       courseListEl.appendChild(el("p", "muted", "No courses match that filter."));
@@ -388,6 +436,7 @@
           state.selectedIds.delete(course.id);
         }
         showFormError("");
+        courseFilterEl.removeAttribute("aria-invalid");
         updateSelectionCount();
         renderCourseList();
         syncSearchChangedNote();
@@ -648,11 +697,9 @@
   }
 
   function createClearSavedButton() {
-    const clearBtn = el("button", "secondary-btn", "Clear saved round");
+    const clearBtn = el("button", "secondary-btn danger-btn", "Clear saved round");
     clearBtn.type = "button";
     clearBtn.id = "clear-saved-btn";
-    clearBtn.style.marginTop = "0.5rem";
-    clearBtn.style.marginRight = "0.75rem";
     clearBtn.addEventListener("click", onClearSavedRound);
     return clearBtn;
   }
@@ -669,7 +716,9 @@
         el("p", "muted", "No saved round yet. Check a course and save a qualifying window to recheck it later.")
       );
       if (canClearSavedRoundFile()) {
-        savedRoundContentEl.appendChild(createClearSavedButton());
+        const actions = el("div", "saved-round-actions");
+        actions.appendChild(createClearSavedButton());
+        savedRoundContentEl.appendChild(actions);
       }
       syncSavedActionButtons();
       return;
@@ -677,18 +726,19 @@
     const r = state.savedRound;
     const summary = el("p", "result-meta", formatSavedRoundSummary(r));
     savedRoundContentEl.appendChild(summary);
-    const recheckBtn = el("button", "secondary-btn", "Recheck saved round");
+    const actions = el("div", "saved-round-actions");
+    const recheckBtn = el("button", "primary-btn", "Recheck saved round");
     recheckBtn.type = "button";
     recheckBtn.id = "recheck-saved-btn";
-    recheckBtn.style.marginTop = "0.5rem";
-    recheckBtn.style.marginRight = "0.75rem";
     recheckBtn.addEventListener("click", onRecheckSavedRound);
-    savedRoundContentEl.appendChild(recheckBtn);
-    savedRoundContentEl.appendChild(createClearSavedButton());
+    actions.appendChild(recheckBtn);
+    actions.appendChild(createClearSavedButton());
     const bookingLink = createBookingLink(r.booking_url);
     if (bookingLink) {
-      savedRoundContentEl.appendChild(bookingLink);
+      bookingLink.classList.add("saved-round-booking-link");
+      actions.appendChild(bookingLink);
     }
+    savedRoundContentEl.appendChild(actions);
     syncSavedActionButtons();
   }
 
@@ -1292,14 +1342,16 @@
 
   function setLoading(loading) {
     state.busy = loading;
+    const resultsPanel = document.getElementById("results-panel");
     if (loading) {
       submitBtn.disabled = true;
       submitBtn.textContent = "Checking forecast...";
-      state.hasScorecard = false;
-      setStaleNote(false);
-      clearNode(resultsContentEl);
-      resultsContentEl.appendChild(el("p", "muted", "Checking forecast..."));
+      if (resultsPanel) resultsPanel.setAttribute("aria-busy", "true");
+      if (!state.hasScorecard) {
+        setStaleNote(false);
+      }
     } else {
+      if (resultsPanel) resultsPanel.removeAttribute("aria-busy");
       syncSubmitButtonState();
     }
   }
@@ -1351,6 +1403,7 @@
     event.preventDefault();
     if (state.busy) return;
     showFormError("");
+    clearInvalidFields();
 
     const mode = getSelectionMode();
     const date = roundDateEl.value.trim();
@@ -1359,11 +1412,13 @@
 
     if (!date) {
       showFormError("Please choose a date.");
+      markFieldInvalid(roundDateEl);
       return;
     }
 
     if (mode === "courses" && state.selectedIds.size === 0) {
       showFormError("Select 1 to 3 courses, or choose My favorites.");
+      markFieldInvalid(courseFilterEl);
       return;
     }
 
@@ -1395,12 +1450,21 @@
       });
       const data = await resp.json();
       if (!resp.ok) {
-        showFormError(data.error || "Could not check the forecast.");
-        clearNode(resultsContentEl);
-        resultsContentEl.appendChild(
-          el("p", "muted", "No forecast result was returned. Adjust your request and try again.")
-        );
-        syncSearchChangedNote();
+        const errMsg = data.error || "Could not check the forecast.";
+        showFormError(errMsg);
+        const invalidEl = detectInvalidFieldFromError(errMsg);
+        if (invalidEl && mode === "courses") {
+          markFieldInvalid(invalidEl);
+        } else if (invalidEl === finishByEl || invalidEl === roundDateEl) {
+          markFieldInvalid(invalidEl);
+        }
+        if (state.hasScorecard) {
+          setStaleNote(
+            true,
+            "Showing the last successful forecast check (your latest request did not succeed)."
+          );
+          syncSearchChangedNote();
+        }
         return;
       }
       state.lastSearchKey = submittedKey;
@@ -1422,11 +1486,13 @@
       }
     } catch {
       showFormError("Unable to reach the local server.");
-      clearNode(resultsContentEl);
-      resultsContentEl.appendChild(
-        el("p", "muted", "Check that the local server is still running and try again.")
-      );
-      syncSearchChangedNote();
+      if (state.hasScorecard) {
+        setStaleNote(
+          true,
+          "Showing the last successful forecast check (your latest request did not succeed)."
+        );
+        syncSearchChangedNote();
+      }
     } finally {
       setLoading(false);
     }
@@ -1479,6 +1545,7 @@
   for (const radio of form.querySelectorAll('input[name="selection_mode"]')) {
     radio.addEventListener("change", () => {
       showFormError("");
+      courseFilterEl.removeAttribute("aria-invalid");
       renderFavoritesState();
       syncSearchChangedNote();
     });
@@ -1487,11 +1554,23 @@
   for (const radio of form.querySelectorAll('input[name="holes"]')) {
     radio.addEventListener("change", syncSearchChangedNote);
   }
-  roundDateEl.addEventListener("input", syncSearchChangedNote);
-  roundDateEl.addEventListener("change", syncSearchChangedNote);
-  finishByEl.addEventListener("input", syncSearchChangedNote);
+  roundDateEl.addEventListener("input", () => {
+    roundDateEl.removeAttribute("aria-invalid");
+    syncSearchChangedNote();
+  });
+  roundDateEl.addEventListener("change", () => {
+    roundDateEl.removeAttribute("aria-invalid");
+    syncSearchChangedNote();
+  });
+  finishByEl.addEventListener("input", () => {
+    finishByEl.removeAttribute("aria-invalid");
+    syncSearchChangedNote();
+  });
 
-  courseFilterEl.addEventListener("input", renderCourseList);
+  courseFilterEl.addEventListener("input", () => {
+    courseFilterEl.removeAttribute("aria-invalid");
+    renderCourseList();
+  });
   favoritesFilterEl.addEventListener("input", renderFavoritesCourseList);
   manageFavoritesBtn.addEventListener("click", openFavoritesEditor);
   favoritesSaveBtn.addEventListener("click", onSaveFavorites);

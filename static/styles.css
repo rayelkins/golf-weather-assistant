@@ -145,6 +145,11 @@ input[type="date"] {
   border: 1px solid var(--rule);
 }
 
+input[aria-invalid="true"] {
+  border-color: var(--coral);
+  background: var(--coral-bg);
+}
+
 input:focus-visible,
 button:focus-visible,
 a:focus-visible,
@@ -633,7 +638,7 @@ textarea:focus-visible {
   cursor: pointer;
   color: var(--pine);
   font-weight: 600;
-  display: inline-block;
+  display: list-item;
   padding: 0.1rem 0;
 }
 
@@ -673,8 +678,9 @@ textarea:focus-visible {
 .alt-table th,
 .alt-table td {
   text-align: left;
-  padding: 0.35rem 0.4rem;
+  padding: 0.35rem 0.55rem 0.35rem 0;
   border-bottom: 1px solid #ede6d2;
+  white-space: nowrap;
 }
 
 .alt-table th {
@@ -731,6 +737,39 @@ textarea:focus-visible {
   text-decoration: underline;
   text-underline-offset: 2px;
   overflow-wrap: anywhere;
+}
+
+.saved-round-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.75rem;
+  margin-top: 0.7rem;
+}
+
+.saved-round-actions .secondary-btn,
+.saved-round-actions .primary-btn {
+  width: auto;
+  padding: 0.5rem 0.9rem;
+  font-size: 0.9rem;
+}
+
+.danger-btn {
+  color: #7d2518;
+  background: #fffdf7;
+  border-color: var(--coral-border);
+}
+
+.danger-btn:hover:not(:disabled) {
+  background: var(--coral-bg);
+  border-color: var(--coral);
+}
+
+.saved-round-booking-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.15rem;
 }
 
 .booking-note {
@@ -792,5 +831,21 @@ textarea:focus-visible {
   .metric {
     border-right: 0;
     padding-right: 0;
+  }
+
+  .saved-round-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.65rem;
+  }
+
+  .saved-round-actions .secondary-btn,
+  .saved-round-actions .primary-btn {
+    width: 100%;
+  }
+
+  .saved-round-booking-link {
+    align-self: flex-start;
+    margin-top: 0.15rem;
   }
 }

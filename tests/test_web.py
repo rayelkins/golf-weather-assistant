@@ -1620,6 +1620,7 @@ class FakeNode {{
     return child;
   }}
   setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  removeAttribute(k) {{ delete this.attrs[k]; }}
   addEventListener(type, fn) {{ this.listeners[type] = fn; }}
   querySelector() {{ return null; }}
   querySelectorAll() {{ return []; }}
@@ -1762,6 +1763,7 @@ class FakeNode {{
     return child;
   }}
   setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  removeAttribute(k) {{ delete this.attrs[k]; }}
   addEventListener(type, fn) {{
     if (!this.listeners[type]) this.listeners[type] = [];
     this.listeners[type].push(fn);
@@ -1893,8 +1895,8 @@ eval(src);
         self.assertEqual(out["fetchesAfterSwitch9"], 1)
         self.assertTrue(out["afterRevert18Hidden"])
         self.assertTrue(out["keyPreservedOnFail"])
-        self.assertFalse(out["hasScorecardAfterFail"])
-        self.assertTrue(out["noteHiddenAfterFail"])
+        self.assertTrue(out["hasScorecardAfterFail"])
+        self.assertFalse(out["noteHiddenAfterFail"])
         self.assertFalse(out["noteHiddenIfScorecardRemains"])
         self.assertTrue(out["afterRetry9Hidden"])
         self.assertFalse(out["afterPendingEditHidden"])
@@ -1940,6 +1942,7 @@ class FakeNode {{
     return child;
   }}
   setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  removeAttribute(k) {{ delete this.attrs[k]; }}
   addEventListener() {{}}
   querySelector() {{ return null; }}
   querySelectorAll() {{ return []; }}
@@ -2092,6 +2095,7 @@ class FakeNode {{
     return child;
   }}
   setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  removeAttribute(k) {{ delete this.attrs[k]; }}
   addEventListener() {{}}
   querySelector() {{ return null; }}
   querySelectorAll() {{ return []; }}
