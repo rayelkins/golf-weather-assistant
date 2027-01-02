@@ -8,7 +8,7 @@ Example prompt (CLI or experimental web Ask box):
 
 > "Compare Willowbrook and Balboa Park for nine holes this Saturday. I need to finish by 4 p.m."
 
-## Recorded Demo (~2 minutes)
+## Recorded Demo (~1 minutes)
 
 
 
