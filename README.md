@@ -12,14 +12,7 @@ Example prompt (CLI or experimental web Ask box):
 
 
 
-
-
-
-
-https://github.com/user-attachments/assets/391a5713-8a87-4c0e-a6f2-563e04bafaa2
-
-
-
+https://github.com/user-attachments/assets/ce43070c-6429-4648-b819-24dbd245be7d
 
 
 
